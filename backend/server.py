@@ -21,7 +21,7 @@ import requests
 from dotenv import load_dotenv
 from emergentintegrations.llm.chat import ImageContent, LlmChat, UserMessage
 from PIL import Image, ImageOps
-from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -72,6 +72,7 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("deleted", ASCENDING), ("name", ASCENDING)], name="deleted_name"),
     ],
     "reports": [IndexModel([("date", ASCENDING)], name="date", unique=True)],
+    "import_jobs": [IndexModel([("id", ASCENDING)], name="id", unique=True)],
     "orders": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("order_no", ASCENDING)], name="order_no"),
@@ -425,7 +426,8 @@ AI_IMAGE_PROMPT = (
     "Remove the background completely and place the product on a clean pure white background. "
     "Center the product, straighten it, fix lighting, white balance and sharpness, add a soft natural shadow. "
     "Keep the product, its label, brand, text and colors exactly as they are. Do not add or invent anything. "
-    "Square 1:1 e-commerce catalog style."
+    "Square 1:1 e-commerce catalog style. IMPORTANT: the ENTIRE product must be fully visible from top to bottom "
+    "(cap, neck, base, all edges) — never crop or cut off any part; leave about 12% empty white margin on every side."
 )
 
 
@@ -502,6 +504,217 @@ async def ai_product_photo(file: UploadFile = File(...), admin=Depends(current_a
         logger.warning(f"AI info failed: {info_res}")
         info_res = None
     return {"original": original, "cleaned": cleaned, "suggestion": info_res}
+
+
+# ---------------- Excel / CSV import ----------------
+IMPORT_COLS = {
+    "name": ["ürün adı", "urun adi", "ürün adi", "ürün ismi", "urun ismi", "ürün", "urun", "ad", "adı", "isim", "name", "product"],
+    "stock": ["stok", "stok adedi", "stok adet", "adet", "miktar", "stock", "qty"],
+    "price": ["fiyat", "satış fiyatı", "satis fiyati", "fiyat (tl)", "fiyat tl", "tutar", "price"],
+    "category": ["kategori", "category", "grup"],
+}
+
+
+def _tr_lower(s: str) -> str:
+    return str(s).strip().replace("I", "ı").replace("İ", "i").lower()
+
+
+def _num(v) -> Optional[float]:
+    if v is None or (isinstance(v, float) and v != v):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = re.sub(r"[^\d,.\-]", "", str(v))
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".")
+    else:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def parse_sheet(data: bytes, filename: str) -> list[dict]:
+    import pandas as pd
+
+    fn = (filename or "").lower()
+    if fn.endswith(".csv") or fn.endswith(".txt"):
+        df = pd.read_csv(io.BytesIO(data), sep=None, engine="python", dtype=object)
+    else:
+        df = pd.read_excel(io.BytesIO(data), dtype=object)
+    cols = {c: _tr_lower(c) for c in df.columns}
+    mapping: dict[str, str] = {}
+    for key, names in IMPORT_COLS.items():
+        for c, low in cols.items():
+            if low in names and c not in mapping.values():
+                mapping[key] = c
+                break
+    if "name" not in mapping and len(df.columns) >= 1:
+        mapping["name"] = df.columns[0]
+        if "stock" not in mapping and len(df.columns) >= 2:
+            mapping["stock"] = df.columns[1]
+    rows = []
+    for _, r in df.iterrows():
+        name = r.get(mapping["name"])
+        if name is None or (isinstance(name, float) and name != name) or not str(name).strip():
+            continue
+        stock = _num(r.get(mapping["stock"])) if "stock" in mapping else None
+        price = _num(r.get(mapping["price"])) if "price" in mapping else None
+        cat = r.get(mapping["category"]) if "category" in mapping else None
+        rows.append({
+            "name": str(name).strip()[:100],
+            "stock": max(0, int(stock)) if stock is not None else 0,
+            "price": round(price, 2) if price and price > 0 else None,
+            "category": str(cat).strip()[:40] if cat is not None and str(cat).strip() and str(cat) != "nan" else None,
+        })
+    return rows[:300]
+
+
+async def ai_info_from_name(name: str, categories: list[dict]) -> dict:
+    names = ", ".join(c["name"] for c in categories)
+    prompt = (
+        f'Türkiye\'de bir tekel/tobacco shop ürünü: "{name}". Sadece JSON döndür:\n'
+        '{"description": "en fazla 8 kelime kısa Türkçe açıklama", '
+        f'"category": "şu listeden biri: {names}", "price": tahmini Türkiye perakende fiyatı TL sayı}}'
+    )
+    chat = LlmChat(api_key=EMERGENT_KEY, session_id=f"name-{uuid.uuid4()}", system_message="Sen bir e-ticaret ürün kataloglama asistanısın. Yalnızca geçerli JSON üretirsin.")
+    chat.with_model("gemini", "gemini-3-flash-preview")
+    text = await chat.send_message(UserMessage(text=prompt))
+    m = re.search(r"\{.*\}", str(text), re.S)
+    return json.loads(m.group(0)) if m else {}
+
+
+async def ai_generate_product_image(name: str) -> Optional[tuple[bytes, str]]:
+    prompt = (
+        f'Professional e-commerce product photo of "{name}", a product sold in a Turkish tobacco & liquor shop. '
+        "Show this exact real retail product (bottle, can, pack or bag) with its real brand packaging as accurately as possible. "
+        "Single product, centered, ENTIRE product fully visible (never cropped), about 12% white margin on all sides, "
+        "plain pure white background, soft natural shadow, square 1:1, sharp studio lighting. No extra text or props."
+    )
+    chat = LlmChat(api_key=EMERGENT_KEY, session_id=f"gen-{uuid.uuid4()}", system_message="You are a professional product photographer.")
+    chat.with_model("gemini", "gemini-3.1-flash-image-preview").with_params(modalities=["image", "text"])
+    _, images = await chat.send_message_multimodal_response(UserMessage(text=prompt))
+    if not images:
+        return None
+    return base64.b64decode(images[0]["data"]), images[0].get("mime_type") or "image/png"
+
+
+def _compress(data: bytes) -> bytes:
+    img = Image.open(io.BytesIO(data)).convert("RGB")
+    img.thumbnail((900, 900))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
+async def import_row(job_id: str, row: dict, gen_images: bool, categories: list[dict]) -> None:
+    result = {"name": row["name"], "action": "", "error": None}
+    try:
+        cat_id = None
+        if row["category"]:
+            c = next((c for c in categories if _tr_lower(c["name"]) == _tr_lower(row["category"])), None)
+            if not c:
+                c = {"id": str(uuid.uuid4()), "name": row["category"], "sort": len(categories), "created_at": now_iso()}
+                await db.categories.insert_one(dict(c))
+                categories.append(c)
+            cat_id = c["id"]
+        existing = await db.products.find_one({"name": {"$regex": f"^{re.escape(row['name'])}$", "$options": "i"}, "deleted": {"$ne": True}}, {"_id": 0})
+        if existing:
+            upd = {"stock_qty": row["stock"], "in_stock": row["stock"] > 0}
+            if row["price"]:
+                upd["price"] = row["price"]
+            if cat_id:
+                upd["category_id"] = cat_id
+            if gen_images and not existing.get("image_path"):
+                img = await ai_generate_product_image(row["name"])
+                if img:
+                    upd["image_path"] = (await store_image(await run_in_threadpool(_compress, img[0]), "image/jpeg", "jpg"))["path"]
+            await db.products.update_one({"id": existing["id"]}, {"$set": upd})
+            result["action"] = "güncellendi"
+        else:
+            tasks = [ai_info_from_name(row["name"], categories)]
+            if gen_images:
+                tasks.append(ai_generate_product_image(row["name"]))
+            res = await asyncio.gather(*tasks, return_exceptions=True)
+            info = res[0] if isinstance(res[0], dict) else {}
+            img = res[1] if gen_images and isinstance(res[1], tuple) else None
+            if not cat_id:
+                cn = _tr_lower(info.get("category") or "")
+                c = next((c for c in categories if _tr_lower(c["name"]) == cn), None) or (categories[0] if categories else None)
+                cat_id = c["id"] if c else None
+            price = row["price"] or _num(info.get("price")) or 1.0
+            image_path = (await store_image(await run_in_threadpool(_compress, img[0]), "image/jpeg", "jpg"))["path"] if img else None
+            await db.products.insert_one({
+                "id": str(uuid.uuid4()), "name": row["name"], "description": str(info.get("description") or "")[:300],
+                "price": round(float(price), 2), "category_id": cat_id, "image_path": image_path,
+                "in_stock": row["stock"] > 0, "stock_qty": row["stock"], "deleted": False, "created_at": now_iso(),
+                "price_estimated": not row["price"],
+            })
+            result["action"] = "eklendi" + (" (fiyat tahmini)" if not row["price"] else "") + ("" if image_path or not gen_images else " (fotoğraf bulunamadı)")
+    except Exception as e:
+        logger.warning(f"Import row failed {row['name']}: {e}")
+        result["action"] = "hata"
+        result["error"] = "İşlenemedi"
+    await db.import_jobs.update_one({"id": job_id}, {"$inc": {"processed": 1}, "$push": {"results": result}})
+
+
+async def run_import(job_id: str, rows: list[dict], gen_images: bool) -> None:
+    categories = await db.categories.find({}, {"_id": 0}).sort("sort", 1).to_list(200)
+    # dedupe names within the file (last row wins) and create new categories once, before parallel work
+    uniq: dict[str, dict] = {}
+    for r in rows:
+        uniq[_tr_lower(r["name"])] = r
+    rows = list(uniq.values())
+    for r in rows:
+        if r["category"] and not any(_tr_lower(c["name"]) == _tr_lower(r["category"]) for c in categories):
+            c = {"id": str(uuid.uuid4()), "name": r["category"], "sort": len(categories), "created_at": now_iso()}
+            await db.categories.insert_one(dict(c))
+            categories.append(c)
+    await db.import_jobs.update_one({"id": job_id}, {"$set": {"total": len(rows)}})
+    sem = asyncio.Semaphore(3)
+
+    async def worker(r):
+        async with sem:
+            await import_row(job_id, r, gen_images, categories)
+
+    await asyncio.gather(*(worker(r) for r in rows))
+    await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "done", "finished_at": now_iso()}})
+
+
+@api.post("/admin/import")
+async def start_import(file: UploadFile = File(...), gen_images: str = Form("1"), admin=Depends(current_admin)):
+    data = await file.read()
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(400, "Dosya 5MB'dan büyük olamaz")
+    try:
+        rows = await run_in_threadpool(parse_sheet, data, file.filename or "")
+    except Exception:
+        raise HTTPException(400, "Dosya okunamadı. Excel (.xlsx) veya CSV yükleyin")
+    if not rows:
+        raise HTTPException(400, "Dosyada ürün bulunamadı. İlk satırda 'Ürün Adı' ve 'Stok' başlıkları olmalı")
+    job = {"id": str(uuid.uuid4()), "status": "running", "total": len(rows), "processed": 0, "results": [], "gen_images": gen_images == "1", "created_at": now_iso()}
+    await db.import_jobs.insert_one(dict(job))
+    task = asyncio.create_task(run_import(job["id"], rows, gen_images == "1"))
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+    return {"id": job["id"], "total": job["total"], "status": "running"}
+
+
+_bg_tasks: set = set()
+
+
+async def fail_stale_imports() -> None:
+    # jobs interrupted by a restart can never finish; mark them done so the app doesn't spin forever
+    await db.import_jobs.update_many({"status": "running"}, {"$set": {"status": "done", "interrupted": True, "finished_at": now_iso()}})
+
+
+@api.get("/admin/import/{job_id}")
+async def import_status(job_id: str, admin=Depends(current_admin)):
+    j = await db.import_jobs.find_one({"id": job_id}, {"_id": 0})
+    if not j:
+        raise HTTPException(404, "İçe aktarma bulunamadı")
+    return j
 
 
 @api.get("/files/{path:path}")
@@ -974,6 +1187,7 @@ async def startup():
     app.state.report_task = asyncio.create_task(daily_report_loop())
     try:
         await seed()
+        await fail_stale_imports()
     except Exception as e:
         logger.error(f"Seed failed: {e}")
     try:

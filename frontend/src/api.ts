@@ -12,6 +12,7 @@ let onUnauthorized: (() => void) | null = null;
 export function setToken(t: string | null) {
   memToken = t;
 }
+export const getToken = () => memToken;
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }

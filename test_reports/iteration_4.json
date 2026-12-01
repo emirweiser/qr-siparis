@@ -1,0 +1,40 @@
+{
+  "summary": "Iteration 4 covered the Excel/CSV product import (backend + admin UI), the navy+gold storefront re-theme and contain-fit product images. Backend: 5 of 6 tests passed. Failure: when 2 rows in one file share a new Kategori value, the category is created twice (race condition). AI import with gen_images=1 (1 row) produced a correct, uncropped white-background Coca-Cola can photo, an estimated price (35 TL), a description and a category. Existing product matched case-insensitively: stock updated, price kept, no duplicate. Bad file -> 400, empty file -> 400, no auth -> 401, unknown job -> 404. Storefront: navy #0A1222 / gold theme; custom banner (1774x887, exactly 2:1) shown in full; card images object-fit:contain on white. Add to cart -> checkout -> blocked without terms -> order #1023 placed -> tracking all work. Admin: Excel button -> /import; the switch toggles gen_images; CSV upload via file chooser -> progress -> 'Tamamlandı' -> new product in list with gen_images=0 respected. List thumbnails and form photo preview use contain; image picker no longer sets allowsEditing/aspect. No deprecated Expo packages detected.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/admin/import", "issue": "Race condition: duplicate categories. In import_row (server.py:615-620) the category lookup and the insert are separated by an await, and the shared `categories` list is only appended after insert_one. With Semaphore(3), rows sharing a new Kategori each create their own category. Reproduced: 2 rows with 'TEST_ImpCat' -> 2 categories with the same name, products split across them. The same race can create duplicate products when one file repeats a product name."},
+      {"endpoint": "POST /api/admin/import", "issue": "asyncio.create_task(run_import(...)) (server.py:687) keeps no reference, so the task can be garbage-collected. If the backend restarts mid-job, the job stays 'running' forever and the app polls indefinitely."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Storefront /api/shop (375px)", "issues": ["The sticky header is about 232px tall (35% of a 667px viewport) because the Cinzel title 'TUZLA MARINA TOBACCO SHOP' wraps to 4 lines. Shrink the title font or use a single line with ellipsis.", "Products without a photo show a gold letter on a white tile (low contrast, about 2:1); acceptable as decoration."]},
+      {"screen": "Admin Products header", "issues": ["The 'Excel' and 'Kategoriler' header buttons are 36px tall, below the 44px minimum touch target."]},
+      {"screen": "Admin import.tsx", "issues": ["Poll errors are swallowed (catch {}); if the job request keeps failing, the UI shows 'İşleniyor...' forever with no error or timeout."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_iter4_excel_import.py", "/app/test_reports/pytest/pytest_iter4.xml"],
+  "action_items": [
+    "Fix the duplicate-category race in import_row: resolve or create all new categories once in run_import before starting the workers (or use an asyncio.Lock / upsert on the lower-cased name). Also deduplicate repeated names within the file.",
+    "Keep a reference to the background import task, and mark stale 'running' jobs as failed, or add a client-side poll timeout.",
+    "Storefront: reduce the header height on mobile (the title wraps to 4 lines).",
+    "Admin: raise the header buttons (import-products-button, manage-categories-button) to a 44px minimum height.",
+    "Note: products 'TEST Efes Malt 50cl' and 'TEST Pringles Original 165g' (not created by this agent) are visible on the live storefront. Soft-delete them if they are leftovers from the main agent's tests."
+  ],
+  "critical_code_review_comments": [
+    "server.py:615-620: check-then-insert of a category across an await, with concurrent workers. Confirmed bug.",
+    "server.py:622: matching an existing product by case-insensitive regex is fine, but concurrent rows with the same name in one file would both insert.",
+    "On web, the admin token is not kept across a full page reload (page.goto after login returns to the login screen). This is probably by design (SecureStore), but web sessions don't survive a refresh."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter4_excel_import.py"],
+  "success_rate": {"backend": "83% (5/6)", "frontend": "100% of tested flows"},
+  "seed_data_creation": "Created and then soft-deleted: TEST_Import Existing, TEST_Import Alpha Sigara, TEST_Import Beta Bira, TEST Coca-Cola 330ml Kutu, TEST_UI Import Tuborg 50cl. The 2 duplicate TEST_ImpCat categories were deleted. Test order #1023 (TEST_Agent Iter4) was cancelled. Settings were not changed. gen_images=1 was used once (1 row).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run with: EXPO_PUBLIC_BACKEND_URL=... pytest tests/test_iter4_excel_import.py -n 0. test_xlsx_import_with_ai_image uses AI credits (1 image). The storefront submit button lies below the fold inside the sheet, so use a JS click (scrollIntoView + click). The admin web login does not survive page.goto; navigate via the tabs (text 'Ürünler').",
+  "rca_of_issue": "Duplicate category: run_import shares one `categories` list across 3 concurrent workers. Worker A finds no match and awaits insert_one; worker B runs meanwhile, also finds no match (A hasn't appended yet) and inserts as well. Mitigation: pre-create categories sequentially before asyncio.gather, or guard with a lock."
+}

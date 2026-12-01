@@ -53,10 +53,16 @@ export default function Products() {
       <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <View style={styles.titleRow}>
           <Text style={styles.h1}>Ürünler</Text>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+          <Pressable onPress={() => router.push("/import")} style={styles.catBtn} testID="import-products-button">
+            <Ionicons name="document-text-outline" size={18} color={colors.brandPrimary} />
+            <Text style={styles.catBtnText}>Excel</Text>
+          </Pressable>
           <Pressable onPress={() => router.push("/categories")} style={styles.catBtn} testID="manage-categories-button">
             <Ionicons name="pricetags-outline" size={18} color={colors.brandPrimary} />
             <Text style={styles.catBtnText}>Kategoriler</Text>
           </Pressable>
+          </View>
         </View>
         <View style={styles.search}>
           <Ionicons name="search" size={18} color={colors.muted} />
@@ -80,7 +86,7 @@ export default function Products() {
               <Pressable testID={`product-row-${item.id}`} onPress={() => router.push(`/product/${item.id}`)} style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.7 }]}>
               <View style={styles.thumb}>
                 {item.image_url ? (
-                  <Image source={{ uri: fileUrl(item.image_url)! }} style={styles.thumbImg} contentFit="cover" transition={150} />
+                  <Image source={{ uri: fileUrl(item.image_url)! }} style={styles.thumbImg} contentFit="contain" transition={150} />
                 ) : (
                   <Text style={styles.thumbPh}>{item.name.slice(0, 1)}</Text>
                 )}

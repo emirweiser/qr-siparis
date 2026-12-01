@@ -85,7 +85,7 @@ export default function ProductForm() {
       else toast("Fotoğraf eklemek için izin gerekli", "error");
       return;
     }
-    const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ["images"], quality: 0.6, allowsEditing: true, aspect: [1, 1] };
+    const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ["images"], quality: 0.7 };
     const res = source === "camera" ? await ImagePicker.launchCameraAsync(opts) : await ImagePicker.launchImageLibraryAsync(opts);
     if (res.canceled || !res.assets?.[0]) return;
     setUploading(true);
@@ -262,7 +262,7 @@ const useStyles = makeStyles((c) => ({
   header: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: c.border },
   back: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   htitle: { flex: 1, textAlign: "center", fontSize: 17, fontWeight: "700", color: c.onSurface },
-  photo: { height: 200, borderRadius: 20, backgroundColor: c.brandTertiary, alignItems: "center", justifyContent: "center", overflow: "hidden", gap: 8 },
+  photo: { height: 260, borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, alignItems: "center", justifyContent: "center", overflow: "hidden", gap: 8 },
   photoHint: { color: c.brandPrimary, fontWeight: "600" },
   aiSub: { fontSize: 12, color: c.muted, textAlign: "center" },
   aiNote: { fontSize: 13, color: c.onBrandTertiary, backgroundColor: c.brandTertiary, padding: 12, borderRadius: 12, marginTop: 12 },

@@ -31,6 +31,11 @@ E-posta+şifre admin girişi; bildirim e-postası admin panelden değişir (vars
 - Admin-editable storefront banner photo + title
 - Checkout 'Okudum, onaylıyorum' with 18+ / 22:00-06:00 / supply cancellation terms (server-enforced)
 
+## Implemented (2026-12-01, iteration 4)
+- Product photos never cropped (no forced square crop, contain display, AI prompt keeps full product with margins)
+- Excel/CSV import (Ürün Adı, Stok, Fiyat, Kategori): AI estimates missing price/category/description, optional AI product photo by name; existing names update stock; dedupe + categories pre-created; background job with progress
+- Storefront re-themed navy + gold to match owner's banner; owner banner set
+
 ## Backlog
 - P1: rate limiting on public order + login; category delete confirmation; clear stale storefront toast/inline errors
 - P1: update category existence check on product edit; 404 for missing deletes; stock patch ignoring deleted
