@@ -1,0 +1,51 @@
+{
+  "summary": "First full run: backend 26/26 pytest pass (auth, 401 guards, settings incl. email validation + public hiding notification_email, categories CRUD + delete-blocked, products CRUD/stock/soft-delete, orders: server totals, order_no increment, min_order/closed/out-of-stock rejections, status filter/stats/detail(seen)/PATCH status, upload->files, qr.png, /api/shop HTML). Email notification send returns 202 from provider (backend log); push fails with 401 as expected (placeholder key, non-blocking). Storefront (390x844) fully working: chips filter, search+empty state, add/steppers, cart bar, min-order warning + disabled submit, inline validation, card/cash toggle, submit -> success #1005, WhatsApp button (header + success) when number set, closed state disables all add buttons. Admin Expo web: login (error + success, session persists, logout + route guard), Orders (stats, 6 filter chips, cards, detail, status change), Products (search, chips, stock switch persists, FAB new product w/ validation, edit prefill, delete with confirm/cancel, gallery photo upload via web file chooser -> image served), Categories (add/rename/delete, delete blocked toast), QR tab (image loads 492px, link), Settings (prefill, invalid email toast, save persists, open/closed switch auto-saves). Only minor issues found. No deprecated Expo packages and no react-native SafeAreaView imports detected.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/admin/orders/stats", "issue": "'today' computed from UTC midnight; Turkey is UTC+3 so orders between 00:00-03:00 local (late-night tobacco orders) count toward the previous day. Use Europe/Istanbul day start."},
+      {"endpoint": "PUT /api/admin/products/{id}", "issue": "Does not validate category_id exists (POST does) -> product can be orphaned to a non-existent category."},
+      {"endpoint": "PATCH /api/admin/products/{id}/stock", "issue": "Works on soft-deleted products (filter lacks deleted != true)."},
+      {"endpoint": "DELETE /api/admin/products/{id}, DELETE /api/admin/categories/{id}", "issue": "Return 200 {ok:true} even for non-existent ids (no 404)."},
+      {"endpoint": "POST /api/orders, POST /api/auth/login", "issue": "No rate limiting/throttling on public order endpoint (each order sends an email) or login (brute force)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Products list stock Switch", "issue": "Switch is nested inside the row Pressable; on web preview tapping the switch toggles stock AND bubbles to the row onPress, navigating to the edit screen. Likely fine on native iOS but wrap switch area in a Pressable that stops propagation (or move row onPress to the left part). Reference: /app/frontend/app/(tabs)/products.tsx:79-96", "testID": "stock-switch-{id}", "priority": "low"},
+      {"component": "Categories delete", "issue": "Trash icon deletes immediately with no confirmation. Reference: /app/frontend/app/categories.tsx:49,83", "testID": "delete-category-{id}", "priority": "low"},
+      {"component": "Product form validation", "issue": "Inline errors ('Ürün adı gerekli', 'Geçerli bir fiyat girin') stay visible after user fills the fields until next save attempt.", "testID": "product-name-input", "priority": "low"},
+      {"component": "Storefront success sheet", "issue": "Previous error toast 'Lütfen eksik alanları doldurun' still visible on top of the success screen after successful submit.", "testID": "toast", "priority": "low"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Settings", "issues": ["Section headers use textTransform:'uppercase' -> renders 'SIPARIŞ', 'BILDIRIMLER' (wrong Turkish dotless I). Use literal 'SİPARİŞ'/'BİLDİRİMLER' or toLocaleUpperCase('tr-TR'). Reference: /app/frontend/app/(tabs)/settings.tsx:111"]},
+      {"screen": "Storefront header info (#minInfo)", "issues": ["'Min. sipariş: 300 ₺ • Teslimat: Ücretsiz • Ödeme: Kapıda nakit / kart' wraps awkwardly with large gaps between label and bold value on 390px width."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_tuzla_shop_api.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "Use Europe/Istanbul day boundary for /admin/orders/stats today_count/today_total",
+    "Validate category_id in PUT /admin/products/{id}; exclude deleted in stock PATCH; return 404 on delete of missing ids",
+    "Stop stock Switch tap from triggering row navigation (web) in products.tsx",
+    "Add confirm step for category delete",
+    "Fix Turkish uppercase in Settings section headers",
+    "Clear storefront toast when showing success; clear product-form inline errors on change",
+    "Optional: simple rate limiting on POST /api/orders and /api/auth/login",
+    "Note: QR encodes EXPO_PUBLIC_BACKEND_URL/api/shop -> regenerate/print QR only after production deployment URL is final"
+  ],
+  "critical_code_review_comments": [
+    "Order totals are computed server-side from DB prices; stock/closed/min_order enforced server-side - good.",
+    "Email notification works (provider 202). Push trigger 401 with placeholder key, wrapped non-blocking - expected.",
+    "Push setup: custom sound siparis_alarm.wav present in assets + app.json expo-notifications sounds + Android channel 'siparis' - looks correct; needs native build to verify.",
+    "No admin endpoint to delete orders (test orders #1001-#1005 remain; set to cancelled)."
+  ],
+  "updated_files": ["/app/backend/tests/test_tuzla_shop_api.py (new)"],
+  "success_rate": {"backend": "100% (26/26)", "frontend": "~95% (all flows pass; minor UX issues)"},
+  "seed_data_creation": "Created test orders #1001-#1005 (customer TEST_Musteri / TEST_UI Musteri) - all set to cancelled (no delete endpoint). TEST_ categories/products created and deleted (products soft-deleted). 2-3 TEST images uploaded to storage (files collection). Settings restored: is_open=true, min_order=0, delivery_fee=0, whatsapp='', notification_email=cagandenizer88@gmail.com.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run backend tests serially: `pytest backend/tests/test_tuzla_shop_api.py -n 0` (pytest.ini enables xdist and settings-mutating classes race in parallel). Env var is EXPO_PUBLIC_BACKEND_URL. Storefront testIDs: add-{pid}, inc-/dec-{pid}, cart-bar, checkout-*-input, payment-card-button, submit-order-button, order-success, order-number. Admin tabs: tab-orders/products/qr/settings. Settings open switch auto-saves.",
+  "rca_of_issue": ""
+}

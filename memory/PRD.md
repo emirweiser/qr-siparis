@@ -1,0 +1,24 @@
+# Tuzla Marina Tobacco Shop – QR Sipariş Sistemi
+
+## Original problem statement
+Trendyol benzeri menü sitesi (tobacco shop, Tuzla Marina: alkol, sigara, cips, kuruyemiş). Müşteri QR okutup sipariş verir; adres, not, ödeme: kapıda nakit / kapıda kart. Sipariş bildirimi hem e-posta hem de özel sesli bildirim olarak gelir. Admin tarafı ayrı mobil uygulama (iPhone). Ek: WhatsApp butonu.
+
+## User choices
+E-posta+şifre admin girişi; bildirim e-postası admin panelden değişir (varsayılan cagandenizer88@gmail.com); yaş onayı yok; ürün fotoğrafı telefondan yüklenir; minimum sipariş tutarı ayarlanabilir; WhatsApp butonu.
+
+## Architecture
+- FastAPI + MongoDB backend (/app/backend/server.py)
+- Customer storefront: plain HTML/JS served at /api/shop (backend/storefront.html)
+- Admin Expo app: login, tabs (Siparişler, Ürünler, QR, Ayarlar), order detail, product form, categories
+- Integrations: Emergent managed email (Resend), Emergent push (custom sound siparis_alarm.wav, channel "siparis"), Emergent object storage (product photos), JWT auth (bcrypt)
+
+## Implemented (2026-12-01)
+- Storefront: category chips, search, cart steppers, checkout (name/phone/address/note, cash/card), min order + closed shop checks, success screen with order no, WhatsApp button
+- Admin: order list w/ stats & filters, status flow, call/WhatsApp customer, product CRUD w/ photo upload, stock toggle, category CRUD, QR code + share, settings (open/closed, email, min order, delivery fee, WhatsApp, announcement)
+- Email + push on new order (push needs native build)
+- Today stats use Europe/Istanbul timezone
+
+## Backlog
+- P1: rate limiting on public order + login; category delete confirmation; clear stale storefront toast/inline errors
+- P1: update category existence check on product edit; 404 for missing deletes; stock patch ignoring deleted
+- P2: order printing/receipt, daily report email, customer order status tracking page

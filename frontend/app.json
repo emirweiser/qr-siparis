@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "frontend",
+    "name": "Tuzla Marina Admin",
     "slug": "frontend",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -9,14 +9,28 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.qrsiparis.ptbj3p"
+      "bundleIdentifier": "com.emergent.qrsiparis.ptbj3p",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Ürün fotoğrafı çekmek için kamerayı kullanır",
+        "NSPhotoLibraryUsageDescription": "Galeriden ürün fotoğrafı eklemek için",
+        "UIBackgroundModes": [
+          "remote-notification"
+        ]
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#000000"
       },
-      "package": "com.emergent.qrsiparis.ptbj3p"
+      "package": "com.emergent.qrsiparis.ptbj3p",
+      "googleServicesFile": "./google-services.json",
+      "permissions": [
+        "CAMERA",
+        "READ_MEDIA_IMAGES",
+        "POST_NOTIFICATIONS",
+        "VIBRATE"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -38,7 +52,24 @@
       "expo-image",
       "expo-secure-store",
       "expo-web-browser",
-      "expo-status-bar"
+      "expo-status-bar",
+      "@react-native-vector-icons/ionicons",
+      [
+        "expo-notifications",
+        {
+          "color": "#3F6212",
+          "sounds": [
+            "./assets/siparis_alarm.wav"
+          ]
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Galeriden ürün fotoğrafı eklemek için",
+          "cameraPermission": "Ürün fotoğrafı çekmek için kamerayı kullanır"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

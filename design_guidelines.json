@@ -1,0 +1,174 @@
+{
+  "app_name": "Tuzla Marina Tobacco & Shop",
+  "personality": "1 iOS-Native Clean",
+  "personality_one_liner": "A highly readable, native-feeling interface that puts products and fast checkout first, using deep olive accents to evoke a premium marina tobacco and liquor store.",
+  "color": {
+    "surface": "#FFFFFF",
+    "onSurface": "#1C1917",
+    "surfaceSecondary": "#F5F5F4",
+    "onSurfaceSecondary": "#44403C",
+    "surfaceTertiary": "#E7E5E4",
+    "onSurfaceTertiary": "#292524",
+    "surfaceInverse": "#1C1917",
+    "onSurfaceInverse": "#FFFFFF",
+    "brand": "#3F6212",
+    "brandPrimary": "#3F6212",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#4D7C0F",
+    "onBrandSecondary": "#FFFFFF",
+    "brandTertiary": "#ECFCCB",
+    "onBrandTertiary": "#3F6212",
+    "success": "#15803D",
+    "onSuccess": "#FFFFFF",
+    "warning": "#EAB308",
+    "onWarning": "#FFFFFF",
+    "error": "#DC2626",
+    "onError": "#FFFFFF",
+    "info": "#0F766E",
+    "onInfo": "#FFFFFF",
+    "border": "#E7E5E4",
+    "borderStrong": "#D6D3D1",
+    "divider": "#F5F5F4",
+    "muted": "#78716C",
+    "onBrand": "#FFFFFF"
+  },
+  "typography": {
+    "displayFontFamily": "Plus Jakarta Sans",
+    "textFontFamily": "Plus Jakarta Sans",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Generous padding around content. Avoid dense dashboard styles for storefront, but optimize admin order lists for quick scanning.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": "1",
+  "navigation": "bottom_tabs",
+  "icon_set": "Phosphor",
+  "glassmorphism": {
+    "enabled": true,
+    "do's": [
+      "Tab bar",
+      "Bottom sheet handles",
+      "Sticky headers over product grid",
+      "Floating checkout summary"
+    ],
+    "dont's": [
+      "Every card",
+      "Form inputs",
+      "Inside body content"
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Admin - Orders",
+      "purpose": "Primary landing for the shop owner to see incoming orders instantly.",
+      "states": {
+        "loading": "Skeleton list of order cards.",
+        "empty": "Empty box illustration. 'Henüz sipariş yok.'",
+        "error": "Centered text 'Siparişler yüklenemedi' with a 'Tekrar Dene' button."
+      },
+      "layout": "Sticky header with 'Açık/Kapalı' shop toggle. Filter chips (Yeni, Hazırlanıyor, vb.). Vertical list of order cards showing Order ID, total amount, time, and status badge. Tapping a card opens a full-screen sheet with details. Use a badge on the tab bar for new unread orders."
+    },
+    {
+      "name": "Admin - Products",
+      "purpose": "Manage inventory, toggle stock quickly.",
+      "states": {
+        "loading": "Skeleton list of product rows.",
+        "empty": "Illustration. 'Ürün bulunamadı.' + 'Ekle' button.",
+        "error": "Error message with retry button."
+      },
+      "layout": "Search bar at top. Horizontal category chips. List of product rows. Each row has a small thumbnail, title, price, and a quick switch (stock on/off). Floating Action Button (FAB) with glass effect for adding a new product."
+    },
+    {
+      "name": "Admin - Settings & QR",
+      "purpose": "Generate shop access link and configure core settings.",
+      "states": {
+        "loading": "Centered spinner.",
+        "empty": "N/A",
+        "error": "N/A"
+      },
+      "layout": "Centered large QR code in a card. Below it: Share Link button. A structured settings list for WhatsApp Number, Minimum Order Amount, and Notification preferences."
+    },
+    {
+      "name": "Storefront - Home",
+      "purpose": "Customer-facing catalog allowing rapid product discovery and add-to-cart.",
+      "states": {
+        "loading": "Hero skeleton + Grid skeleton.",
+        "empty": "Illustration. 'Şu an dükkan kapalı veya ürün yok.'",
+        "error": "Centered retry state."
+      },
+      "layout": "Trendyol-style layout. Top header with Shop logo and Search. Below: horizontally scrolling category chips (Alkol, Sigara, vb.). Grid of product cards (image, price, title, '+' button). Sticky floating cart bar at bottom."
+    },
+    {
+      "name": "Storefront - Checkout",
+      "purpose": "Frictionless checkout capturing necessary info without user accounts.",
+      "states": {
+        "loading": "Spinner during order submission.",
+        "empty": "Cart empty illustration.",
+        "error": "Validation error text on fields."
+      },
+      "layout": "Bottom sheet or dedicated page. List of cart items with quantity steppers. Form fields: Ad Soyad, Telefon, Adres, Sipariş Notu. Payment method toggle (Kapıda Nakit / Kapıda Kart). Sticky CTA 'Siparişi Tamamla'. Floating WhatsApp button."
+    }
+  ],
+  "haptics": {
+    "order_status_change": "notification_success",
+    "add_to_cart": "impact_medium",
+    "quantity_change": "impact_light",
+    "checkout_submit": "notification_success",
+    "stock_toggle": "impact_light",
+    "tab_switch": "selection"
+  },
+  "images": {
+    "admin_empty_orders": {
+      "url": "https://images.unsplash.com/photo-1573376670329-0261ea9fde97?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMjV8MHwxfHNlYXJjaHwxfHxlbXB0eSUyMGNhcmRib2FyZCUyMGJveCUyMGlzb2xhdGVkfGVufDB8fHx8MTc5NjEyNjE1Mnww&ixlib=rb-4.1.0&q=85",
+      "alt": "brown cardboard box"
+    },
+    "storefront_hero": {
+      "url": "https://images.pexels.com/photos/18529603/pexels-photo-18529603.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "alt": "Stylish display of liquor bottles and cigar on a wooden table"
+    },
+    "category_snack_fallback": {
+      "url": "https://images.unsplash.com/photo-1543158181-1274e5362710?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA2MDV8MHwxfHNlYXJjaHwxfHxtaXhlZCUyMG51dHMlMjBhbmQlMjBzbmFja3N8ZW58MHx8fHwxNzk2MTI2MTUyfDA&ixlib=rb-4.1.0&q=85",
+      "alt": "A mix of walnuts, pecans, pistachios, almonds"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Implement a dual-role architecture: The default Expo app acts as the Admin dashboard (native iOS feel) for the owner. It also serves the Customer Web Storefront. If building as a single monolith for web and native, ensure responsive routing. Ideally, the generated QR code opens the web version of this app via Expo Web.",
+    "The admin app must have custom push notification handlers to play a unique sound/alert for incoming orders, as requested ('kendine özgü bildirimle düşücek'). Use expo-notifications.",
+    "Storefront UI: Follow a clean e-commerce (Trendyol) pattern. Use `brandTertiary` tinted backgrounds for product images if they lack a background. Ensure the 'Add to Cart' workflow is instant (no navigation, just a toast/haptic and update floating summary).",
+    "Floating WhatsApp Button is mandatory on the storefront.",
+    "For checkout: Create a clean form with 2 payment toggles (Cash vs Card at door). Address is a text area. No authentication is required for checkout.",
+    "Order Management: Admins need a quick way to transition status (Yeni -> Hazırlanıyor -> Yolda -> Teslim edildi -> İptal). Use segmented controls or a clear action sheet for this.",
+    "Never use blue, indigo, purple, or orange as primary colors per strict design rules. Stick to the provided deep olive brand tokens."
+  ]
+}
