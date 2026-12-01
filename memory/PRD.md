@@ -43,6 +43,11 @@ E-posta+şifre admin girişi; bildirim e-postası admin panelden değişir (vars
 - Product deletion via long-press multi-select + bulk delete (removed from edit page)
 - In-app local new-order notification (Expo Go compatible while app open)
 
+## Implemented (2026-12-01, iteration 6)
+- KDV %0, purchase price (admin-only) with profit TL/%/markup, daily profit stat, Excel 'Alış Fiyatı'
+- Load protection: TTL caches (products/categories/settings, image bytes LRU 200MB), storefront HTML cache, auto-retry, global JSON 500 handler, rate limits (login 10/5min, orders 25/5min, track 20/5min; proxy-added IP)
+- 'Bildirimi Test Et' button; background polling for local alerts
+
 ## Backlog
 - P1: rate limiting on public order + login; category delete confirmation; clear stale storefront toast/inline errors
 - P1: update category existence check on product edit; 404 for missing deletes; stock patch ignoring deleted

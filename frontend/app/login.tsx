@@ -48,7 +48,7 @@ export default function Login() {
           <Text style={styles.sub}>Yönetici paneline giriş yapın</Text>
         </Animated.View>
         <Animated.View entering={FadeInDown.delay(120).duration(400)} style={styles.form}>
-          <Field label="Kullanıcı Adı veya E-posta" testID="login-email-input" value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false} autoComplete="username" placeholder="çağandeniz veya ornek@mail.com" />
+          <Field label="Kullanıcı Adı veya E-posta" testID="login-email-input" value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false} autoComplete="username" placeholder="Kullanıcı adı veya e-posta" />
           <Field label="Şifre" testID="login-password-input" value={password} onChangeText={setPassword} secureTextEntry placeholder="••••••••" onSubmitEditing={submit} />
           {!!error && <Text style={styles.error} testID="login-error">{error}</Text>}
           <Button title="Giriş Yap" onPress={submit} loading={busy} testID="login-submit-button" />

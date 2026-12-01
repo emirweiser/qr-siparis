@@ -44,7 +44,7 @@ export default function Orders() {
   });
   const stats = useQuery({
     queryKey: ["stats"],
-    queryFn: () => api<{ new: number; today_count: number; today_total: number }>("/admin/orders/stats"),
+    queryFn: () => api<{ new: number; today_count: number; today_total: number; today_profit: number; today_margin: number | null }>("/admin/orders/stats"),
     refetchInterval: 15000,
   });
 
@@ -65,6 +65,10 @@ export default function Orders() {
             <Text style={styles.statVal} numberOfLines={1}>{stats.data ? tl(stats.data.today_total) : "–"}</Text>
             <Text style={styles.statLbl}>Bugünkü ciro</Text>
           </View>
+        </View>
+        <View style={styles.profitRow} testID="stat-today-profit">
+          <Text style={styles.statLbl}>Bugünkü kâr</Text>
+          <Text style={styles.profitVal}>{stats.data ? tl(stats.data.today_profit) : "–"}{stats.data?.today_margin != null ? `  (%${stats.data.today_margin} marj)` : ""}</Text>
         </View>
       </View>
       <Chips items={FILTERS} value={filter} onChange={setFilter} testIDPrefix="order-filter" />
@@ -119,6 +123,8 @@ const useStyles = makeStyles((c) => ({
   stat: { flex: 1, backgroundColor: c.surfaceSecondary, borderRadius: 12, padding: 12 },
   statVal: { fontSize: 20, fontWeight: "800", color: c.brandPrimary },
   statLbl: { fontSize: 12, color: c.muted, marginTop: 2 },
+  profitRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8, backgroundColor: c.brandTertiary, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 },
+  profitVal: { fontSize: 15, fontWeight: "800", color: c.success },
   card: { backgroundColor: c.surface, borderRadius: 12, padding: 16, borderWidth: 1, borderColor: c.border, gap: 4 },
   cardNew: { borderColor: c.brandPrimary, borderWidth: 1.5 },
   cardTop: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 4 },

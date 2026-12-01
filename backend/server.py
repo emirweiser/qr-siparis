@@ -95,6 +95,80 @@ async def ensure_indexes() -> None:
 app = FastAPI()
 
 
+# ---------------- Load protection ----------------
+import time
+from collections import OrderedDict, defaultdict, deque
+
+from fastapi.responses import JSONResponse
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception):
+    # never leak a stack trace / crash the worker; log and return a friendly error
+    logger.exception(f"Unhandled error on {request.url.path}: {exc}")
+    return JSONResponse(status_code=500, content={"detail": "Beklenmeyen bir hata oluştu, lütfen tekrar deneyin"})
+
+
+_rate: dict[str, deque] = defaultdict(deque)
+
+
+def rate_limit(request: Request, key: str, limit: int, window: int) -> None:
+    # the right-most X-Forwarded-For entry is added by our ingress proxy; earlier entries are client-controlled
+    xff = request.headers.get("x-forwarded-for") or ""
+    ip = (xff.split(",")[-1].strip() if xff else "") or (request.client.host if request.client else "?")
+    q = _rate[f"{key}:{ip}"]
+    now = time.monotonic()
+    while q and now - q[0] > window:
+        q.popleft()
+    if len(q) >= limit:
+        raise HTTPException(429, "Çok fazla deneme yaptınız, lütfen biraz bekleyin")
+    q.append(now)
+    if len(_rate) > 20000:
+        for k in [k for k, v in _rate.items() if not v or now - v[-1] > 600]:
+            del _rate[k]
+
+
+class TTLCache:
+    """Tiny in-process cache so 60+ simultaneous customers don't hammer Mongo / storage."""
+
+    def __init__(self, max_items: int, max_bytes: int = 0):
+        self.data: OrderedDict = OrderedDict()
+        self.max_items, self.max_bytes, self.size = max_items, max_bytes, 0
+
+    def get(self, k):
+        v = self.data.get(k)
+        if not v or v[0] < time.monotonic():
+            return None
+        self.data.move_to_end(k)
+        return v[1]
+
+    def set(self, k, val, ttl: float, nbytes: int = 0):
+        if k in self.data:
+            self.size -= self.data[k][2]
+        self.data[k] = (time.monotonic() + ttl, val, nbytes)
+        self.size += nbytes
+        while len(self.data) > self.max_items or (self.max_bytes and self.size > self.max_bytes):
+            _, old = self.data.popitem(last=False)
+            self.size -= old[2]
+
+    def clear(self):
+        self.data.clear()
+        self.size = 0
+
+
+public_cache = TTLCache(50)
+file_cache = TTLCache(800, 200 * 1024 * 1024)
+
+
+@app.middleware("http")
+async def invalidate_public_cache(request: Request, call_next):
+    resp = await call_next(request)
+    # any admin write or new order changes menu data (stock, prices, settings)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and resp.status_code < 400:
+        public_cache.clear()
+    return resp
+
+
 @app.get("/health", include_in_schema=False)
 @app.head("/health", include_in_schema=False)
 async def health():
@@ -156,7 +230,8 @@ def norm_username(v: str) -> str:
 
 
 @api.post("/auth/login")
-async def login(body: LoginBody):
+async def login(body: LoginBody, request: Request):
+    rate_limit(request, "login", 10, 300)
     ident = (body.login or body.email or "").strip()
     if not ident or not body.password:
         raise HTTPException(401, "Kullanıcı adı/e-posta veya şifre hatalı")
@@ -217,8 +292,11 @@ async def get_settings() -> dict:
 
 @api.get("/settings")
 async def public_settings():
-    s = await get_settings()
-    s.pop("notification_email", None)
+    s = public_cache.get("settings")
+    if s is None:
+        s = await get_settings()
+        s.pop("notification_email", None)
+        public_cache.set("settings", s, 10)
     return s
 
 
@@ -251,7 +329,11 @@ class CategoryBody(BaseModel):
 
 @api.get("/categories")
 async def list_categories():
-    return await db.categories.find({}, {"_id": 0}).sort("sort", 1).to_list(200)
+    c = public_cache.get("categories")
+    if c is None:
+        c = await db.categories.find({}, {"_id": 0}).sort("sort", 1).to_list(200)
+        public_cache.set("categories", c, 10)
+    return c
 
 
 @api.post("/admin/categories")
@@ -293,6 +375,7 @@ class ProductBody(BaseModel):
     stock_qty: Optional[int] = Field(default=None, ge=0, le=100000)
     barcode: Optional[str] = Field(default=None, max_length=64)
     vat_rate: int = Field(default=20)
+    cost_price: Optional[float] = Field(default=None, ge=0)
 
 
 def clean_barcode(v: Optional[str]) -> Optional[str]:
@@ -335,13 +418,19 @@ def product_out(p: dict) -> dict:
 def public_product(p: dict) -> dict:
     p = product_out(p)
     p.pop("barcode", None)  # barcodes are for staff only
+    p.pop("cost_price", None)  # purchase price is admin-only
     return p
 
 
 @api.get("/products")
 async def list_products():
+    cached = public_cache.get("products")
+    if cached is not None:
+        return cached
     items = await db.products.find({"deleted": {"$ne": True}}, {"_id": 0}).sort("name", 1).to_list(2000)
-    return [public_product(p) for p in items]
+    out = [public_product(p) for p in items]
+    public_cache.set("products", out, 5)
+    return out
 
 
 @api.get("/admin/products")
@@ -567,6 +656,7 @@ IMPORT_COLS = {
     "category": ["kategori", "category", "grup"],
     "barcode": ["barkod", "barkod no", "barcode", "ean", "barkod numarası"],
     "vat": ["kdv", "kdv oranı", "kdv %", "kdv(%)", "vat"],
+    "cost": ["alış fiyatı", "alis fiyati", "alış", "alis", "maliyet", "cost"],
 }
 
 
@@ -623,7 +713,10 @@ def parse_sheet(data: bytes, filename: str) -> list[dict]:
         vat = _num(r.get(mapping["vat"])) if "vat" in mapping else None
         if vat is not None and 0 < vat < 1:
             vat = vat * 100  # 0.2 -> 20
+        elif vat is None and "vat" in mapping and str(r.get(mapping["vat"])).strip() in ("0", "%0", "0.0"):
+            vat = 0
         rows.append({
+            "cost": round(_num(r.get(mapping["cost"])), 2) if "cost" in mapping and _num(r.get(mapping["cost"])) else None,
             "barcode": clean_barcode(str(bc)) if bc is not None and str(bc) != "nan" else None,
             "vat": int(round(vat)) if vat is not None and int(round(vat)) in (0, 1, 10, 20) else None,
             "name": str(name).strip()[:100],
@@ -693,6 +786,8 @@ async def import_row(job_id: str, row: dict, gen_images: bool, categories: list[
                 upd["barcode"] = row["barcode"]
             if row.get("vat") is not None:
                 upd["vat_rate"] = row["vat"]
+            if row.get("cost"):
+                upd["cost_price"] = row["cost"]
             if row["price"]:
                 upd["price"] = row["price"]
             if cat_id:
@@ -722,6 +817,7 @@ async def import_row(job_id: str, row: dict, gen_images: bool, categories: list[
                 "in_stock": row["stock"] > 0, "stock_qty": row["stock"], "deleted": False, "created_at": now_iso(),
                 "price_estimated": not row["price"],
                 "barcode": row.get("barcode"),
+                "cost_price": row.get("cost"),
                 "vat_rate": row["vat"] if row.get("vat") is not None else (20 if re.search(r"alkol|sigara|tütün|puro|içki", _tr_lower(next((c["name"] for c in categories if c["id"] == cat_id), ""))) else 1),
             })
             result["action"] = "eklendi" + (" (fiyat tahmini)" if not row["price"] else "") + ("" if image_path or not gen_images else " (fotoğraf bulunamadı)")
@@ -792,6 +888,9 @@ async def import_status(job_id: str, admin=Depends(current_admin)):
 
 @api.get("/files/{path:path}")
 async def serve_file(path: str):
+    hit = file_cache.get(path)
+    if hit:
+        return Response(content=hit[0], media_type=hit[1], headers={"Cache-Control": "public, max-age=604800"})
     rec = await db.files.find_one({"storage_path": path}, {"_id": 0})
     if not rec:
         raise HTTPException(404, "Bulunamadı")
@@ -799,7 +898,9 @@ async def serve_file(path: str):
         data, ctype = await run_in_threadpool(get_object, path)
     except Exception:
         raise HTTPException(404, "Bulunamadı")
-    return Response(content=data, media_type=rec.get("content_type") or ctype, headers={"Cache-Control": "public, max-age=604800"})
+    media = rec.get("content_type") or ctype
+    file_cache.set(path, (data, media), 3600 * 6, len(data))
+    return Response(content=data, media_type=media, headers={"Cache-Control": "public, max-age=604800"})
 
 
 # ---------------- Push ----------------
@@ -971,7 +1072,8 @@ async def restore_stock(reserved: list[dict]) -> None:
 
 
 @api.post("/orders")
-async def create_order(body: OrderIn):
+async def create_order(body: OrderIn, request: Request):
+    rate_limit(request, "order", 25, 300)  # generous: marina guests may share one public IP
     settings = await get_settings()
     if not settings["is_open"]:
         raise HTTPException(400, "Dükkan şu an sipariş almıyor")
@@ -994,6 +1096,7 @@ async def create_order(body: OrderIn):
         items.append({
             "product_id": p["id"], "name": p["name"], "price": p["price"], "qty": qty, "line_total": round(p["price"] * qty, 2),
             "barcode": p.get("barcode"), "vat_rate": p.get("vat_rate", 20), "packed": 0,
+            "cost_price": p.get("cost_price"),
         })
     subtotal = round(sum(i["line_total"] for i in items), 2)
     vat_total = round(sum(i["line_total"] * i["vat_rate"] / (100 + i["vat_rate"]) for i in items), 2)
@@ -1042,11 +1145,12 @@ async def create_order(body: OrderIn):
     return {"id": order["id"], "order_no": order["order_no"], "total": order["total"], "status": order["status"]}
 
 
-PUBLIC_ORDER_FIELDS = {"_id": 0, "id": 1, "order_no": 1, "status": 1, "total": 1, "items": 1, "payment_method": 1, "created_at": 1, "updated_at": 1, "delivery_fee": 1}
+PUBLIC_ORDER_FIELDS = {"_id": 0, "id": 1, "order_no": 1, "status": 1, "total": 1, "items.name": 1, "items.qty": 1, "items.line_total": 1, "items.price": 1, "payment_method": 1, "created_at": 1, "updated_at": 1, "delivery_fee": 1}
 
 
 @api.get("/orders/track")
-async def track_order(order_no: int = Query(..., ge=1), phone: str = Query(..., min_length=4, max_length=20)):
+async def track_order(request: Request, order_no: int = Query(..., ge=1), phone: str = Query(..., min_length=4, max_length=20)):
+    rate_limit(request, "track", 20, 300)
     digits = re.sub(r"\D", "", phone)
     o = await db.orders.find_one({"order_no": order_no}, {**PUBLIC_ORDER_FIELDS, "phone": 1})
     if not o or len(digits) < 4 or not re.sub(r"\D", "", o.get("phone", "")).endswith(digits[-4:]):
@@ -1073,8 +1177,18 @@ async def admin_orders(status: Optional[str] = None, limit: int = Query(100, ge=
 async def order_stats(admin=Depends(current_admin)):
     start = datetime.now(ZoneInfo("Europe/Istanbul")).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
     new_count = await db.orders.count_documents({"status": "new"})
-    today = await db.orders.find({"created_at": {"$gte": start}, "status": {"$ne": "cancelled"}}, {"_id": 0, "total": 1}).to_list(2000)
-    return {"new": new_count, "today_count": len(today), "today_total": round(sum(o["total"] for o in today), 2)}
+    today = await db.orders.find({"created_at": {"$gte": start}, "status": {"$ne": "cancelled"}}, {"_id": 0, "total": 1, "items": 1}).to_list(2000)
+    revenue = cost = 0.0
+    for o in today:
+        for i in o["items"]:
+            if i.get("cost_price") is not None:  # profit only where purchase price is known
+                revenue += i["line_total"]
+                cost += i["cost_price"] * i["qty"]
+    profit = round(revenue - cost, 2)
+    return {
+        "new": new_count, "today_count": len(today), "today_total": round(sum(o["total"] for o in today), 2),
+        "today_profit": profit, "today_margin": round(profit / revenue * 100, 1) if revenue else None,
+    }
 
 
 IST = ZoneInfo("Europe/Istanbul")
@@ -1250,11 +1364,17 @@ async def qr_png(data: str = Query(..., max_length=500)):
 
 
 STOREFRONT_FILE = ROOT_DIR / "storefront.html"
+_storefront_html = {"mtime": 0.0, "html": ""}
 
 
 @api.get("/shop", response_class=HTMLResponse)
 async def storefront():
-    return HTMLResponse(STOREFRONT_FILE.read_text(encoding="utf-8"))
+    m = STOREFRONT_FILE.stat().st_mtime
+    if m != _storefront_html["mtime"]:
+        _storefront_html.update(mtime=m, html=STOREFRONT_FILE.read_text(encoding="utf-8"))
+    return HTMLResponse(_storefront_html["html"], headers={"Cache-Control": "no-cache"})
+
+
 
 
 app.include_router(api)

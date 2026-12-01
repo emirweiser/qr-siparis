@@ -217,7 +217,7 @@ function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add
 function saveCart() { localStorage.setItem('tm_cart', JSON.stringify(cart)); }
 function vibrate(ms) { if (navigator.vibrate) navigator.vibrate(ms); }
 
-async function load() {
+async function load(attempt = 0) {
   try {
     const [s, c, p] = await Promise.all([fetch(API + '/settings'), fetch(API + '/categories'), fetch(API + '/products')]);
     if (!s.ok || !c.ok || !p.ok) throw new Error();
@@ -226,6 +226,7 @@ async function load() {
     Object.keys(cart).forEach((id) => { if (!products.find((x) => x.id === id)) delete cart[id]; });
     saveCart(); renderHeader(); renderChips(); renderGrid(); renderCartBar();
   } catch (e) {
+    if (attempt < 2) { setTimeout(() => load(attempt + 1), 1500 * (attempt + 1)); return; } // auto-retry on busy network
     $('grid').innerHTML = '<div class="empty" data-testid="load-error"><b>Ürünler yüklenemedi</b><br><br><button class="cta" style="max-width:200px" onclick="load()">Tekrar Dene</button></div>';
   }
 }

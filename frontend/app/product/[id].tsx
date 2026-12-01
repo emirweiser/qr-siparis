@@ -8,7 +8,7 @@ import { ActivityIndicator, Linking, Pressable, ScrollView, Switch, Text, View }
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { aiProductPhoto, AiPhotoResult, api, Category, fileUrl, Product } from "@/src/api";
+import { aiProductPhoto, AiPhotoResult, api, Category, fileUrl, Product, tl } from "@/src/api";
 import { BarcodeScanner } from "@/src/components/barcode-scanner";
 import { useToast } from "@/src/components/toast";
 import { Button, Field, haptic } from "@/src/components/ui";
@@ -43,6 +43,10 @@ export default function ProductForm() {
   const [barcode, setBarcode] = useState(barcodeParam ?? "");
   const [vatRate, setVatRate] = useState(20);
   const [scanOpen, setScanOpen] = useState(false);
+  const [cost, setCost] = useState("");
+  const priceNum = parseFloat(price.replace(",", ".")) || 0;
+  const costNum = parseFloat(cost.replace(",", "."));
+  const profit = cost.trim() && priceNum > 0 && !isNaN(costNum) ? priceNum - costNum : null;
   const [stock, setStock] = useState("");
   const [ai, setAi] = useState<AiPhotoResult | null>(null);
   const [useOriginal, setUseOriginal] = useState(false);
@@ -73,6 +77,7 @@ export default function ProductForm() {
       setStock(existing.stock_qty === null || existing.stock_qty === undefined ? "" : String(existing.stock_qty));
       setBarcode(existing.barcode ?? "");
       setVatRate(existing.vat_rate ?? 20);
+      setCost(existing.cost_price != null ? String(existing.cost_price).replace(".", ",") : "");
     }
   }, [existing]);
 
@@ -132,7 +137,7 @@ export default function ProductForm() {
       const stockQty = parseInt(stock, 10);
       const origStock = existing?.stock_qty === null || existing?.stock_qty === undefined ? "" : String(existing.stock_qty);
       const stockChanged = isNew || stock !== origStock;
-      const body: Record<string, any> = { name: name.trim(), description: description.trim(), price: p, category_id: categoryId, image_path: imagePath, in_stock: stockQty > 0 && inStock, barcode: barcode.trim() || null, vat_rate: vatRate };
+      const body: Record<string, any> = { name: name.trim(), description: description.trim(), price: p, category_id: categoryId, image_path: imagePath, in_stock: stockQty > 0 && inStock, barcode: barcode.trim() || null, vat_rate: vatRate, cost_price: cost.trim() && !isNaN(costNum) ? costNum : null };
       if (stockChanged) body.stock_qty = stockQty; // unchanged stock is not sent, so orders placed meanwhile aren't overwritten
       await api(isNew ? "/admin/products" : `/admin/products/${id}`, { method: isNew ? "POST" : "PUT", body });
       await qc.invalidateQueries({ queryKey: ["products"] });
@@ -208,6 +213,13 @@ export default function ProductForm() {
         <Field label="Ürün Adı" testID="product-name-input" value={name} onChangeText={setName} placeholder="Örn: Efes Pilsen 50cl" error={errors.name} />
         <Field label="Açıklama (isteğe bağlı)" testID="product-description-input" value={description} onChangeText={setDescription} placeholder="Kısa açıklama" />
         <Field label="Fiyat (₺)" testID="product-price-input" value={price} onChangeText={setPrice} placeholder="0" keyboardType="decimal-pad" error={errors.price} />
+        <Field label="Alış Fiyatı (₺) – sadece siz görürsünüz" testID="product-cost-input" value={cost} onChangeText={setCost} placeholder="Örn: 60" keyboardType="decimal-pad" />
+        {profit !== null && (
+          <View style={[styles.profitBox, profit < 0 && { borderColor: colors.error }]} testID="product-profit">
+            <Text style={styles.profitLbl}>Birim kâr</Text>
+            <Text style={[styles.profitVal, profit < 0 && { color: colors.error }]}>{tl(profit)} • %{priceNum ? ((profit / priceNum) * 100).toFixed(1).replace(".", ",") : "0"} marj{costNum > 0 ? ` • %${((profit / costNum) * 100).toFixed(1).replace(".", ",")} kâr oranı` : ""}</Text>
+          </View>
+        )}
         <Field label="Stok Adedi" testID="product-stock-input" value={stock} onChangeText={onStockChange} placeholder="Örn: 24" keyboardType="number-pad" error={errors.stock} />
         <Text style={styles.aiSub}>Stok 0&apos;a düşünce ürün otomatik satıştan kalkar ve size e-posta gelir.</Text>
         <View style={{ height: 12 }} />
@@ -224,7 +236,7 @@ export default function ProductForm() {
 
         <Text style={styles.label}>KDV Oranı (fiyata dahil)</Text>
         <View style={{ flexDirection: "row", gap: 8, marginBottom: 16 }}>
-          {[1, 10, 20].map((r) => (
+          {[0, 1, 10, 20].map((r) => (
             <Pressable key={r} testID={`product-vat-${r}`} onPress={() => setVatRate(r)} style={[styles.chip, { flex: 1, alignItems: "center", height: 44 }, vatRate === r && styles.chipActive]}>
               <Text style={[styles.chipText, vatRate === r && styles.chipTextActive]}>%{r}</Text>
             </Pressable>
@@ -283,5 +295,8 @@ const useStyles = makeStyles((c) => ({
   stockSub: { fontSize: 12, color: c.muted, marginTop: 2 },
   confirm: { marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: c.surfaceSecondary },
   barcodeRow: { flexDirection: "row", gap: 8, alignItems: "flex-start", marginTop: -6 },
+  profitBox: { borderWidth: 1, borderColor: c.success, borderRadius: 12, padding: 12, marginTop: -4, marginBottom: 16 },
+  profitLbl: { fontSize: 12, color: c.muted, fontWeight: "700" },
+  profitVal: { fontSize: 15, fontWeight: "800", color: c.success, marginTop: 2 },
   scanBtn: { width: 52, height: 48, borderRadius: 12, backgroundColor: c.brandPrimary, alignItems: "center", justifyContent: "center", marginTop: 6 },
 }));

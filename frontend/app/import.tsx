@@ -87,13 +87,13 @@ export default function ImportScreen() {
           <Text style={styles.title}>Dosya formatı</Text>
           <Text style={styles.body}>Excel (.xlsx) veya CSV dosyasının ilk satırına şu başlıkları yazın:</Text>
           <View style={styles.table}>
-            {["Ürün Adı", "Stok", "Fiyat", "Kategori", "Barkod", "KDV"].map((h, i) => (
+            {["Ürün Adı", "Stok", "Fiyat", "Alış Fiyatı", "Kategori", "Barkod", "KDV"].map((h, i) => (
               <View key={h} style={[styles.cell, i < 2 && styles.cellReq]}>
                 <Text style={[styles.cellText, i < 2 && { color: colors.onBrandPrimary }]}>{h}</Text>
               </View>
             ))}
           </View>
-          <Text style={styles.small}>Ürün Adı ve Stok zorunlu. Fiyat boşsa yapay zeka tahmin eder, kategori boşsa otomatik seçilir. KDV: 1, 10 veya 20 (boşsa alkol/tütün %20, diğerleri %1). Aynı barkod veya isimde ürün varsa stoğu güncellenir.</Text>
+          <Text style={styles.small}>Ürün Adı ve Stok zorunlu. Fiyat boşsa yapay zeka tahmin eder, kategori boşsa otomatik seçilir. KDV: 0, 1, 10 veya 20 (boşsa alkol/tütün %20, diğerleri %1). Aynı barkod veya isimde ürün varsa stoğu güncellenir.</Text>
         </View>
 
         <View style={[styles.card, styles.row]}>

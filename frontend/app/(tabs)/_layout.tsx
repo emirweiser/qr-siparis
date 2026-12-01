@@ -24,6 +24,7 @@ export default function TabsLayout() {
     queryKey: ["orders", "new-watch"],
     queryFn: () => api<Order[]>("/admin/orders?status=new&limit=20"),
     refetchInterval: 15000,
+    refetchIntervalInBackground: true,
     enabled: !!admin,
   });
   const seen = useRef<Set<string> | null>(null);

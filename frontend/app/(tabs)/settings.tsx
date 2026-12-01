@@ -1,8 +1,9 @@
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
+import * as Notifications from "expo-notifications";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Linking, Switch, Text, View } from "react-native";
+import { ActivityIndicator, Linking, Platform, Switch, Text, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -52,6 +53,22 @@ export default function Settings() {
     } finally {
       setBannerBusy(false);
     }
+  };
+
+  const testNotification = async () => {
+    if (Platform.OS === "web") return toast("Bildirim testi telefonda çalışır", "error");
+    let perm = await Notifications.getPermissionsAsync();
+    if (perm.status !== "granted" && perm.canAskAgain) perm = await Notifications.requestPermissionsAsync();
+    if (perm.status !== "granted") {
+      toast("Bildirim izni kapalı, ayarlardan açın", "error");
+      Linking.openSettings();
+      return;
+    }
+    await Notifications.scheduleNotificationAsync({
+      content: { title: "🛎 Test Siparişi #0000", body: "Bildirimler çalışıyor! Yeni siparişler böyle gelecek.", sound: "siparis_alarm.wav" },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: 3, ...(Platform.OS === "android" ? { channelId: "siparis" } : {}) } as any,
+    });
+    toast("3 saniye içinde test bildirimi gelecek");
   };
 
   const sendReport = async () => {
@@ -178,7 +195,8 @@ export default function Settings() {
               thumbColor={colors.surface}
             />
           </View>
-          <Button title="Bugünün Raporunu Şimdi Gönder" icon="mail-outline" variant="secondary" onPress={sendReport} loading={sending} testID="send-report-now-button" style={{ marginBottom: 12 }} />
+        <Button title="Bugünün Raporunu Şimdi Gönder" icon="mail-outline" variant="secondary" onPress={sendReport} loading={sending} testID="send-report-now-button" style={{ marginBottom: 12 }} />
+          <Button title="Bildirimi Test Et" icon="notifications-outline" variant="secondary" onPress={testNotification} testID="test-notification-button" style={{ marginBottom: 12 }} />
         </View>
 
         <Button title="Kaydet" onPress={() => save()} loading={saving} testID="settings-save-button" style={{ marginTop: 16 }} />

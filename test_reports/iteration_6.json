@@ -1,0 +1,40 @@
+{
+  "summary": "Iteration 6 tested cost_price (alış fiyatı), KDV %0, Excel 'Alış Fiyatı' import, profit stats, rate limits, public cache invalidation, 60 concurrent GETs and admin UI (login placeholder, vat-0 chip, cost input, profit box, list margin, orders profit stat, test-notification button). Backend: 12/12 pytest passed. Frontend: all requested flows passed in a 375x667 viewport. No functional bugs. Found 1 security/business concern (the rate-limit key can be spoofed, and a shared marina NAT IP could hit the limit) and a few minor UX issues. No deprecated Expo packages were detected.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "rate_limit() server.py:116", "issue": "Rate-limit key = FIRST entry of X-Forwarded-For, which the client controls. Tests proved that each spoofed XFF gets its own bucket, so login brute-force and order limits are trivially bypassed. Also, _rate.clear() once there are >20000 keys lets an attacker rotating XFF wipe everyone's counters. Use the ingress-appended (rightmost/trusted) entry or X-Real-IP."},
+      {"endpoint": "POST /api/orders rate limit", "issue": "6 orders / 5 min per IP. Marina customers on shared Wi-Fi/CGNAT share one public IP, so with ~60 simultaneous users genuine customers will get 429. Failed attempts (terms not accepted, min order, out of stock) also count toward the 6. Consider a higher limit, or keying by IP+phone."},
+      {"endpoint": "GET /api/admin/orders/stats", "issue": "today_profit/today_margin use line_total (VAT-inclusive) minus cost_price. The margin is gross of KDV. That is fine if intended, but the UI does not say so."},
+      {"endpoint": "POST /api/admin/import", "issue": "An 'Alış Fiyatı' value of 0 is ignored (truthiness check at server.py:716/786), so a cost of 0 can't be imported."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "product/[id] profit box", "issues": ["Percentages use a '.' decimal (%29.8 marj, %42.3 kâr oranı) while TL amounts use ',' (29,75 ₺). Use the Turkish comma for consistency.", "A non-numeric cost (e.g. 'abc') hides the profit box and is silently saved as null, with no validation error."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_iter6_cost_vat0_ratelimit_cache.py", "/app/test_reports/pytest/pytest_iter6.xml"],
+  "action_items": [
+    "Change rate_limit IP extraction so the client can't spoof it (use the trusted proxy-appended XFF entry / X-Real-IP), and don't clear all buckets at 20000 keys (evict the oldest instead).",
+    "Reconsider the 6 orders/5min per-IP limit for a shared marina Wi-Fi IP (raise it or key by phone+IP); optionally count only successful orders.",
+    "Optional: format profit percentages with a Turkish decimal comma; show a validation error for a non-numeric alış fiyatı.",
+    "Optional: accept a cost of 0 in Excel import."
+  ],
+  "critical_code_review_comments": [
+    "The cache-invalidation middleware clears public_cache on ANY successful POST/PUT/PATCH/DELETE, including /auth/login. This is harmless but over-broad.",
+    "Expo Go notifications rely on 15s polling plus local scheduleNotificationAsync. They only fire while the JS runtime is alive. On iOS a backgrounded app is suspended, so there are no alerts in the background or when locked. A dev/production build with remote push is needed for that.",
+    "The custom sound siparis_alarm.wav (config plugin) won't play in Expo Go; it falls back to the default sound. It needs a native build.",
+    "server.py is 1440 lines (>700); consider splitting it into routers (products, orders, import, reports)."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter6_cost_vat0_ratelimit_cache.py"],
+  "success_rate": {"backend": "100% (12/12)", "frontend": "100%"},
+  "seed_data_creation": "Created TEST_C6_*, TEST_IMP6_* and 'AAA TEST_UI6 Margin' products (all soft-deleted afterwards), a TEST_CAT_* category (deleted) and order #1031 'TEST Kar' (cancelled). Settings were not changed.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Use a distinct X-Forwarded-For per test (fake_ip() helper) to avoid 429s. Saving the product form requires the stock field (Stok Adedi); products created via the API with stock_qty null can't be saved from the UI until stock is entered. Test file: test_iter6_cost_vat0_ratelimit_cache.py.",
+  "rca_of_issue": "The rate-limit bypass happens because the ingress appends the real client IP after any client-supplied X-Forwarded-For, and the code takes split(',')[0]."
+}

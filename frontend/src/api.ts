@@ -67,6 +67,7 @@ export type Product = {
   stock_qty: number | null;
   barcode: string | null;
   vat_rate: number;
+  cost_price?: number | null;
 };
 export type OrderStatus = "new" | "preparing" | "on_the_way" | "delivered" | "cancelled";
 export type Order = {
