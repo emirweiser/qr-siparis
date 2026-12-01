@@ -1,0 +1,52 @@
+{
+  "summary": "Iteration 7. I tested the date-range sales report, the monthly profit email, the real photo lookup through Open Food Facts (OFF), the bulk photo refresh job and xlsx import with real photos, on the backend (15 pytest cases, 14 passed) and in the admin UI (390x844). Working: the sales report API (correct shape, one row per day, cash + card = revenue, top products sorted by profit, cancelled orders excluded, reversed dates swapped, more than 366 days returns 400, bad format returns 400, auth enforced, a test order changed revenue/profit by the exact amounts), the monthly email (sent once, 200 sent:true), find-photo for 'Efes Pilsen 50cl' and 'Doritos Nacho' (real photos served by /api/files), the Turkish 404 for nonsense names, and the refresh job (done 71/71 in about 45 s). UI checks passed: the Raporlar button, all 7 presets with correct ranges, custom dates (swapped when reversed), the stat/days/top products/categories cards, the monthly email button, find-web-photo-button setting the preview, and the import screen text. MAIN PROBLEM: the photo matching is unreliable. OFF rate-limits requests (HTTP 429 after about 10 rapid requests). When a barcode lookup gets 429, the code silently falls back to a fuzzy name search, and that search accepts a match when only half the words match or for one-word names. I looked at 10 of the 25 photos the refresh job saved and 4 show the wrong product: 1967 VODKA -> Tesco vodka, CLARO -> Calvo tuna, GORDONS 70 -> Gordon purified water (even though OFF has Gordon's Gin under its barcode), TOSCANA 08 -> Alnatura tomato sauce. The xlsx import of 'TEST Efes Pilsen 50cl' found no photo, because the extra word 'TEST' makes the OFF search return nothing.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "find_real_photo (used by /api/admin/products/refresh-photos, /api/admin/import, /api/admin/find-photo)", "issue": "OFF returns HTTP 429 under bursts (measured: 10 OK then 429). The refresh job runs 4 lookups at once with no throttle or retry, so barcode lookups fail and the code silently falls back to name search. The name match accepts 1 of 2 words (score 0.5) or one-word prefix matches, so the wrong product's photo gets saved. Seen in 4 of 10 sampled: 1967 VODKA 35CL -> Tesco Everyday Value vodka, CLARO -> Calvo tuna can, GORDONS 70 (barcode 5000289925440 exists on OFF with a front image) -> Gordon Purified Water, TOSCANA 08 -> Alnatura tomato sauce. Only 25 of 71 photos were found, which also points to rate-limited searches.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "/api/admin/import (gen_images=1)", "issue": "'TEST Efes Pilsen 50cl' -> 'eklendi (fotoğraf bulunamadı)'. Every word of the name goes into the OFF search query and OFF only returns products matching all words, so any extra word gives zero hits ('test efes pilsen' and 'test efes' -> []). 'Efes Pilsen 50cl' alone is found. Other names not found: 'Lays Klasik', 'Ülker Çikolatalı Gofret'."},
+      {"endpoint": "/api/admin/products/refresh-photos + import_row existing-product branch", "issue": "The code comment says the owner's own photos are kept, but nothing ever sets image_source when the owner uploads a photo (it is only set to 'web'). The filter `price_estimated $exists` matches every imported product, so photos the owner took himself on imported products would be overwritten by a refresh or re-import."},
+      {"endpoint": "/api/admin/find-photo", "issue": "Each successful lookup stores an image even if the product is never saved, which leaves orphan files in storage."},
+      {"endpoint": "maybe_send_monthly", "issue": "The monthly email only fires between 23:50 and 23:59 on the last day of the month. There is no catch-up if the server is down then or the send fails (sent:false is never retried), and orders placed after 23:50 on the last day are left out of that month's email."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "reports.tsx custom date row (web)", "issue": "Horizontal overflow: in custom mode document scrollWidth is 431 with a 390 viewport. report-date-1 is 193 px wide and ends at x=431 because the web TextInput keeps its built-in minimum width, so the whole screen scrolls sideways and the header shifts. Fix with minWidth:0 / width on the TextInput.", "testID": "report-date-1", "priority": "MEDIUM"},
+      {"component": "reports.tsx error state", "issue": "A range over 1 year (or any 400) shows a spinner for several seconds (React Query's default 3 retries on a 400), then the generic 'Rapor yüklenemedi' without the backend message 'En fazla 1 yıllık aralık seçilebilir'. An invalid typed date ('abc') stays in the input with no feedback.", "testID": "report-date-0", "priority": "LOW"},
+      {"component": "import.tsx refresh button", "issue": "The label 'Yapay Zeka Fotoğraflarını Gerçek Fotoğrafla Değiştir' wraps to 2 lines inside a 50 px button and touches the bottom edge. Shorten it or let the button grow.", "testID": "refresh-photos-button", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Deep link /reports without a session", "issue": "Shows 'Rapor yüklenemedi' instead of redirecting to login.", "affected_testIDs": ["report-retry"]}
+    ],
+    "design_issues": [
+      {"screen": "Reports", "issues": ["When no item has a cost price, profit shows '0 ₺' in green, which looks like real zero profit. Show '-' or 'alış fiyatı yok' instead.", "Daily list shows only the last 31 days (days.slice(-31)) with no note for longer ranges."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_iter7_reports_real_photos.py", "/app/test_reports/pytest/iter7.xml", "/app/test_reports/pytest/iter7_refresh.xml"],
+  "action_items": [
+    "HIGH: find_real_photo: add a global OFF throttle (asyncio.Lock + about 1 request/second, or a semaphore of 1 with a delay) and retry 429/5xx with backoff.",
+    "HIGH: find_real_photo: fall back to name search only when the barcode lookup really says 'not found' (status 0), never after a 429 or network error. If the barcode product exists but has no front image, try image_url / selected_images.",
+    "HIGH: tighten name matching: for one-word names require an exact token match; for longer names require at least 2 matching words including the brand (first word); reject matches where only a generic word matches (vodka, bira, cips, çikolata, gofret, sütlü...).",
+    "Re-run the refresh for the 4 products that got wrong photos (1967 VODKA 35CL, CLARO, GORDONS 70, TOSCANA 08). Also review CLARO 1, PUNTA CANA ROSSO and BLANC KUTU, whose photos came from name-only matches.",
+    "Retry the OFF search with fewer words (drop extra words such as a 'TEST' prefix) when the full query returns no hits.",
+    "Set image_source='own' when the owner uploads a photo, and exclude it in refresh-photos and the import update branch.",
+    "reports.tsx: give the web date TextInput minWidth:0 / width so the row fits 390 px; show the API error message and set retry:false for 4xx; validate the typed date.",
+    "Shorten the refresh-photos-button label or let the button height grow."
+  ],
+  "critical_code_review_comments": [
+    "server.py find_real_photo: every exception and 429 is swallowed (logged at INFO, which is not visible after LiteLLM reconfigures logging), so a temporary failure looks the same as a wrong-product match.",
+    "server.py _match_score: prefix matching plus a 0.5 threshold: 'gordons' matches 'gordon', and '1967 vodka' matches any vodka.",
+    "reports.tsx: DateBox is defined inside render, so it remounts on every render (an uncontrolled defaultValue input works but is fragile).",
+    "Sales report groups top_products by item name, so a product that was renamed is split into separate rows."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter7_reports_real_photos.py"],
+  "success_rate": {"backend": "93% (14/15; failed: xlsx import of 'TEST Efes Pilsen 50cl' found no photo)", "frontend": "about 85% (all flows work; overflow + error-state + label issues)"},
+  "seed_data_creation": "Created and then soft-deleted TEST_REP7_* product and 'TEST Efes Pilsen 50cl' (import); one TEST Rapor order was cancelled. Monthly email sent once. The refresh-photos job (run once, as requested) CHANGED REAL DATA: 25 of the user's products now have OFF photos (image_source='web'), and at least 4 of them show the wrong product (listed above). Several orphan images were stored by find-photo calls.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Use EXPO_PUBLIC_BACKEND_URL; pytest.ini adds -n (xdist), so use -n 0 to run in one process. OFF rate-limits at about 10 requests per burst. Refresh-photos has already been run once; after fixes, re-run and check photos visually (montage via PIL). For login rate limits, use a fake X-Forwarded-For.",
+  "rca_of_issue": "Wrong/missing real photos: run_photo_refresh uses Semaphore(4) and sends unthrottled requests to OFF -> OFF answers 429 -> find_real_photo treats the failed barcode lookup as 'no url' and runs the fuzzy name search, which is itself rate-limited or too loose (threshold 0.5, prefix matching) -> wrong product saved or nothing found. Reproduced: 12 parallel OFF product calls -> 10x200, 2x429; a single call with barcode 5000289925440 returns the correct Gordon's Gin, but the bulk job had saved 'Gordon Purified Water'."
+}

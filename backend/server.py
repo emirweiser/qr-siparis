@@ -741,7 +741,149 @@ async def ai_info_from_name(name: str, categories: list[dict]) -> dict:
     return json.loads(m.group(0)) if m else {}
 
 
-async def ai_generate_product_image(name: str) -> Optional[tuple[bytes, str]]:
+OFF_UA = {"User-Agent": "TuzlaMarinaShop/1.0 (cagandenizer88@gmail.com)"}
+_STOP = {"ml", "cl", "lt", "l", "gr", "g", "kg", "adet", "li", "lı", "lu", "lü", "x", "paket", "kutu", "şişe"}
+
+
+def _tokens(s: str) -> set[str]:
+    return {t for t in re.findall(r"[a-zçğıöşü0-9]+", _tr_lower(s)) if len(t) > 1 and t not in _STOP and not re.fullmatch(r"\d+([.,]\d+)?(cl|ml|l|lt|g|gr|kg|li|lı|lu|lü)?", t)}
+
+
+def _match_score(want: set[str], have: set[str]) -> float:
+    # strict: every word of our product name must appear in the OFF product (exact, or as a >=4-letter prefix: pilsen ~ pilsener)
+    if not want:
+        return 0.0
+    hit = sum(1 for w in want if any(h == w or (len(w) >= 4 and h.startswith(w)) for h in have))
+    return hit / len(want)
+
+
+_off_lock = asyncio.Lock()
+_off_last = [0.0]
+
+
+async def _off_get(c: httpx.AsyncClient, url: str, **kw) -> Optional[httpx.Response]:
+    """Open Food Facts allows ~1 req/s; throttle globally and retry on 429."""
+    for attempt in range(3):
+        async with _off_lock:
+            wait = 1.1 - (time.monotonic() - _off_last[0])
+            if wait > 0:
+                await asyncio.sleep(wait)
+            _off_last[0] = time.monotonic()
+        try:
+            r = await c.get(url, **kw)
+        except Exception:
+            r = None
+        if r is not None and r.status_code != 429:
+            return r
+        await asyncio.sleep(3 * (attempt + 1))
+    return None
+
+
+async def find_real_photo(name: str, barcode: Optional[str] = None) -> Optional[str]:
+    """Find a REAL product photo on Open Food Facts (by barcode, then by name). Returns stored path or None."""
+    url = None
+    async with httpx.AsyncClient(timeout=15, headers=OFF_UA, follow_redirects=True) as c:
+        if barcode:
+            try:
+                r = await c.get(f"https://world.openfoodfacts.org/api/v2/product/{barcode}.json", params={"fields": "image_front_url,product_name"})
+                if r.status_code == 200 and r.json().get("status") == 1:
+                    url = r.json()["product"].get("image_front_url")
+            except Exception as e:
+                logger.info(f"OFF barcode lookup failed: {e}")
+        if not url:
+            try:
+                want = _tokens(name)
+                words = [w for w in re.findall(r"[a-zçğıöşü0-9]+", _tr_lower(name)) if w in want]
+                best, best_score = None, 0.0
+                for qtext in dict.fromkeys([" ".join(words), " ".join(words[:2])]):
+                    if not qtext or best_score >= 0.99:
+                        continue
+                    r = await c.get("https://search.openfoodfacts.org/search", params={"q": qtext, "page_size": 10, "fields": "product_name,brands,image_front_url"})
+                    for h in (r.json().get("hits") or []) if r.status_code == 200 else []:
+                        if not h.get("image_front_url"):
+                            continue
+                        have = _tokens(f"{h.get('product_name', '')} {h.get('brands', '')}")
+                        score = _match_score(want, have)
+                        if score > best_score:
+                            best, best_score = h["image_front_url"], score
+                if best and best_score >= 0.5:  # at least half of the name's words must match
+                    url = best
+            except Exception as e:
+                logger.info(f"OFF search failed: {e}")
+        if not url:
+            return None
+        try:
+            img = await c.get(url.replace(".400.jpg", ".full.jpg"))
+            if img.status_code != 200:
+                img = await c.get(url)
+            if img.status_code != 200 or len(img.content) < 2000:
+                return None
+            data = await run_in_threadpool(_compress, img.content)
+        except Exception:
+            return None
+    return (await store_image(data, "image/jpeg", "jpg"))["path"]
+
+
+class FindPhotoBody(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    barcode: Optional[str] = Field(default=None, max_length=64)
+
+
+@api.post("/admin/find-photo")
+async def find_photo_generic(body: FindPhotoBody, admin=Depends(current_admin)):
+    path = await find_real_photo(body.name, clean_barcode(body.barcode))
+    if not path:
+        raise HTTPException(404, "İnternette bu ürünün fotoğrafı bulunamadı. Fotoğraf çekerek ekleyebilirsiniz")
+    return {"path": path, "url": f"/api/files/{path}"}
+
+
+@api.post("/admin/products/{pid}/find-photo")
+async def find_photo_for_product(pid: str, admin=Depends(current_admin)):
+    p = await db.products.find_one({"id": pid, "deleted": {"$ne": True}}, {"_id": 0})
+    if not p:
+        raise HTTPException(404, "Ürün bulunamadı")
+    path = await find_real_photo(p["name"], p.get("barcode"))
+    if not path:
+        raise HTTPException(404, "İnternette bu ürünün fotoğrafı bulunamadı. Fotoğraf çekerek ekleyebilirsiniz")
+    await db.products.update_one({"id": pid}, {"$set": {"image_path": path, "image_source": "web"}})
+    return {"path": path, "url": f"/api/files/{path}"}
+
+
+async def run_photo_refresh(job_id: str, products: list[dict]) -> None:
+    sem = asyncio.Semaphore(4)
+
+    async def one(p):
+        async with sem:
+            res = {"name": p["name"], "action": "fotoğraf bulunamadı", "error": None}
+            try:
+                path = await find_real_photo(p["name"], p.get("barcode"))
+                if path:
+                    await db.products.update_one({"id": p["id"]}, {"$set": {"image_path": path, "image_source": "web"}})
+                    res["action"] = "gerçek fotoğraf eklendi"
+            except Exception:
+                res["action"], res["error"] = "hata", "İşlenemedi"
+            await db.import_jobs.update_one({"id": job_id}, {"$inc": {"processed": 1}, "$push": {"results": res}})
+
+    await asyncio.gather(*(one(p) for p in products))
+    await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "done", "finished_at": now_iso()}})
+
+
+@api.post("/admin/products/refresh-photos")
+async def refresh_photos(admin=Depends(current_admin)):
+    # AI-generated (imported) photos and products without photo; photos the owner took himself are kept
+    q = {"deleted": {"$ne": True}, "image_source": {"$ne": "web"}, "$or": [{"image_path": None}, {"image_source": "ai"}, {"price_estimated": {"$exists": True}}]}
+    products = await db.products.find(q, {"_id": 0, "id": 1, "name": 1, "barcode": 1}).to_list(500)
+    if not products:
+        raise HTTPException(400, "Fotoğrafı yenilenecek ürün yok")
+    job = {"id": str(uuid.uuid4()), "status": "running", "total": len(products), "processed": 0, "results": [], "created_at": now_iso()}
+    await db.import_jobs.insert_one(dict(job))
+    t = asyncio.create_task(run_photo_refresh(job["id"], products))
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+    return {"id": job["id"], "total": job["total"], "status": "running"}
+
+
+async def _unused_ai_generate_product_image(name: str) -> Optional[tuple[bytes, str]]:
     prompt = (
         f'Professional e-commerce product photo of "{name}", a product sold in a Turkish tobacco & liquor shop. '
         "Show this exact real retail product (bottle, can, pack or bag) with its real brand packaging as accurately as possible. "
@@ -792,28 +934,28 @@ async def import_row(job_id: str, row: dict, gen_images: bool, categories: list[
                 upd["price"] = row["price"]
             if cat_id:
                 upd["category_id"] = cat_id
-            if gen_images and not existing.get("image_path"):
-                img = await ai_generate_product_image(row["name"])
-                if img:
-                    upd["image_path"] = (await store_image(await run_in_threadpool(_compress, img[0]), "image/jpeg", "jpg"))["path"]
+            if gen_images and (not existing.get("image_path") or existing.get("image_source") == "ai" or existing.get("price_estimated") is not None):
+                path = await find_real_photo(row["name"], row.get("barcode") or existing.get("barcode"))
+                if path:
+                    upd["image_path"], upd["image_source"] = path, "web"
             await db.products.update_one({"id": existing["id"]}, {"$set": upd})
             result["action"] = "güncellendi"
         else:
             tasks = [ai_info_from_name(row["name"], categories)]
             if gen_images:
-                tasks.append(ai_generate_product_image(row["name"]))
+                tasks.append(find_real_photo(row["name"], row.get("barcode")))
             res = await asyncio.gather(*tasks, return_exceptions=True)
             info = res[0] if isinstance(res[0], dict) else {}
-            img = res[1] if gen_images and isinstance(res[1], tuple) else None
+            web_path = res[1] if gen_images and isinstance(res[1], str) else None
             if not cat_id:
                 cn = _tr_lower(info.get("category") or "")
                 c = next((c for c in categories if _tr_lower(c["name"]) == cn), None) or (categories[0] if categories else None)
                 cat_id = c["id"] if c else None
             price = row["price"] or _num(info.get("price")) or 1.0
-            image_path = (await store_image(await run_in_threadpool(_compress, img[0]), "image/jpeg", "jpg"))["path"] if img else None
+            image_path = web_path
             await db.products.insert_one({
                 "id": str(uuid.uuid4()), "name": row["name"], "description": str(info.get("description") or "")[:300],
-                "price": round(float(price), 2), "category_id": cat_id, "image_path": image_path,
+                "price": round(float(price), 2), "category_id": cat_id, "image_path": image_path, "image_source": "web" if image_path else None,
                 "in_stock": row["stock"] > 0, "stock_qty": row["stock"], "deleted": False, "created_at": now_iso(),
                 "price_estimated": not row["price"],
                 "barcode": row.get("barcode"),
@@ -1258,6 +1400,7 @@ async def daily_report_loop() -> None:
     while True:
         try:
             now = datetime.now(IST)
+            await maybe_send_monthly(now)
             if (now.hour, now.minute) >= (REPORT_HOUR, REPORT_MINUTE):
                 settings = await get_settings()
                 key = now.date().isoformat()
@@ -1285,6 +1428,148 @@ async def send_report_now(admin=Depends(current_admin)):
     if not res["sent"]:
         raise HTTPException(502, "Rapor e-postası gönderilemedi")
     return res
+
+
+# ---------------- Range sales / profit reports ----------------
+async def build_range_report(d1, d2) -> dict:
+    """Sales between two Istanbul calendar dates (inclusive)."""
+    start = datetime(d1.year, d1.month, d1.day, tzinfo=IST)
+    end = datetime(d2.year, d2.month, d2.day, tzinfo=IST) + timedelta(days=1)
+    orders = await db.orders.find(
+        {"created_at": {"$gte": start.astimezone(timezone.utc).isoformat(), "$lt": end.astimezone(timezone.utc).isoformat()}}, {"_id": 0}
+    ).to_list(20000)
+    valid = [o for o in orders if o["status"] != "cancelled"]
+    pids = {i["product_id"] for o in valid for i in o["items"]}
+    prods = {p["id"]: p for p in await db.products.find({"id": {"$in": list(pids)}}, {"_id": 0, "id": 1, "category_id": 1}).to_list(5000)}
+    cats = {c["id"]: c["name"] for c in await db.categories.find({}, {"_id": 0}).to_list(200)}
+    days: dict[str, dict] = {}
+    d = d1
+    while d <= d2 and len(days) < 400:
+        days[d.isoformat()] = {"date": d.isoformat(), "count": 0, "revenue": 0.0, "profit": 0.0}
+        d += timedelta(days=1)
+    by_p: dict[str, dict] = {}
+    by_c: dict[str, dict] = {}
+    rev_costed = cost_total = 0.0
+    for o in valid:
+        day = datetime.fromisoformat(o["created_at"]).astimezone(IST).date().isoformat()
+        dd = days.get(day)
+        if dd:
+            dd["count"] += 1
+            dd["revenue"] += o["total"]
+        for i in o["items"]:
+            cp = i.get("cost_price")
+            prof = (i["line_total"] - cp * i["qty"]) if cp is not None else None
+            p = by_p.setdefault(i["name"], {"name": i["name"], "qty": 0, "revenue": 0.0, "profit": 0.0, "costed": True})
+            p["qty"] += i["qty"]
+            p["revenue"] += i["line_total"]
+            cname = cats.get(prods.get(i["product_id"], {}).get("category_id"), "Diğer")
+            c = by_c.setdefault(cname, {"name": cname, "qty": 0, "revenue": 0.0, "profit": 0.0})
+            c["qty"] += i["qty"]
+            c["revenue"] += i["line_total"]
+            if prof is None:
+                p["costed"] = False
+                continue
+            p["profit"] += prof
+            c["profit"] += prof
+            rev_costed += i["line_total"]
+            cost_total += cp * i["qty"]
+            if dd:
+                dd["profit"] += prof
+    rnd = lambda rows: [{**r, **{k: round(v, 2) for k, v in r.items() if isinstance(v, float)}} for r in rows]
+    revenue = round(sum(o["total"] for o in valid), 2)
+    profit = round(rev_costed - cost_total, 2)
+    return {
+        "start": d1.isoformat(), "end": d2.isoformat(),
+        "count": len(valid), "cancelled": len(orders) - len(valid), "revenue": revenue,
+        "cash": round(sum(o["total"] for o in valid if o["payment_method"] == "cash"), 2),
+        "card": round(sum(o["total"] for o in valid if o["payment_method"] == "card"), 2),
+        "avg": round(revenue / len(valid), 2) if valid else 0,
+        "vat": round(sum(o.get("vat_total", 0) for o in valid), 2),
+        "profit": profit, "margin": round(profit / rev_costed * 100, 1) if rev_costed else None,
+        "days": rnd(list(days.values())),
+        "top_products": rnd(sorted(by_p.values(), key=lambda x: (-x["profit"], -x["revenue"]))[:15]),
+        "categories": rnd(sorted(by_c.values(), key=lambda x: (-x["profit"], -x["revenue"]))),
+    }
+
+
+@api.get("/admin/reports/sales")
+async def sales_report(start: str, end: str, admin=Depends(current_admin)):
+    try:
+        d1, d2 = datetime.fromisoformat(start).date(), datetime.fromisoformat(end).date()
+    except ValueError:
+        raise HTTPException(400, "Tarih formatı YYYY-AA-GG olmalı")
+    if d2 < d1:
+        d1, d2 = d2, d1
+    if (d2 - d1).days > 366:
+        raise HTTPException(400, "En fazla 1 yıllık aralık seçilebilir")
+    return await build_range_report(d1, d2)
+
+
+TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+
+
+def monthly_email_html(r: dict, title: str) -> str:
+    def rows(items, n):
+        return "".join(
+            f'<tr><td style="padding:6px 0;border-bottom:1px solid #eee">{k}. {escape(x["name"])}</td>'
+            f'<td style="padding:6px 0;border-bottom:1px solid #eee;text-align:center">{x["qty"]} adet</td>'
+            f'<td style="padding:6px 0;border-bottom:1px solid #eee;text-align:right">{fmt_tl(x["revenue"])}</td>'
+            f'<td style="padding:6px 0;border-bottom:1px solid #eee;text-align:right;color:#15803D"><strong>{fmt_tl(x["profit"])}</strong></td></tr>'
+            for k, x in enumerate(items[:n], 1)
+        ) or '<tr><td style="color:#888;padding:6px 0">Satış yok</td></tr>'
+    head = '<tr style="color:#78716C;font-size:12px"><td>Ürün</td><td style="text-align:center">Adet</td><td style="text-align:right">Ciro</td><td style="text-align:right">Kâr</td></tr>'
+    box = 'style="background:#F5F5F4;border-radius:12px;padding:12px;text-align:center"'
+    margin = f"%{r['margin']}".replace(".", ",") if r["margin"] is not None else "-"
+    return (
+        '<table role="presentation" width="100%"><tr><td style="padding:24px;font-family:Arial,sans-serif;color:#1C1917">'
+        f'<h2 style="color:#A8801F;margin:0 0 4px">{escape(title)}</h2>'
+        '<table role="presentation" width="100%" cellspacing="8"><tr>'
+        f'<td {box}><div style="font-size:20px;font-weight:bold">{r["count"]}</div><div style="font-size:12px;color:#78716C">Sipariş</div></td>'
+        f'<td {box}><div style="font-size:20px;font-weight:bold">{fmt_tl(r["revenue"])}</div><div style="font-size:12px;color:#78716C">Ciro</div></td>'
+        f'<td {box}><div style="font-size:20px;font-weight:bold;color:#15803D">{fmt_tl(r["profit"])}</div><div style="font-size:12px;color:#78716C">Kâr ({margin})</div></td>'
+        '</tr></table>'
+        f'<h3 style="margin:20px 0 8px">En Çok Kâr Ettiren Ürünler</h3><table role="presentation" width="100%" style="border-collapse:collapse">{head}{rows(r["top_products"], 10)}</table>'
+        f'<h3 style="margin:20px 0 8px">Kategoriler</h3><table role="presentation" width="100%" style="border-collapse:collapse">{head.replace("Ürün", "Kategori")}{rows(r["categories"], 20)}</table>'
+        '<p style="font-size:12px;color:#888;margin-top:16px">Kâr, alış fiyatı girilmiş ürünler üzerinden KDV dahil satış fiyatıyla hesaplanır.</p>'
+        "</td></tr></table>"
+    )
+
+
+async def send_monthly_report(year: int, month: int) -> dict:
+    d1 = datetime(year, month, 1).date()
+    d2 = (datetime(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)).date()
+    r = await build_range_report(d1, d2)
+    settings = await get_settings()
+    title = f"{TR_MONTHS[month - 1]} {year} Aylık Kâr Raporu"
+    sent = await send_email(to=settings["notification_email"], subject=f"{title} - Kâr {fmt_tl(r['profit'])}", html=monthly_email_html(r, title))
+    return {**r, "sent": bool(sent), "to": settings["notification_email"]}
+
+
+@api.post("/admin/report/monthly/send")
+async def send_monthly_now(admin=Depends(current_admin)):
+    now = datetime.now(IST)
+    res = await send_monthly_report(now.year, now.month)
+    if not res["sent"]:
+        raise HTTPException(502, "Rapor e-postası gönderilemedi")
+    return {"sent": True, "to": res["to"], "profit": res["profit"], "count": res["count"]}
+
+
+async def maybe_send_monthly(now: datetime) -> None:
+    # last day of the month, after 23:50 Istanbul
+    if (now + timedelta(days=1)).day != 1 or (now.hour, now.minute) < (23, 50):
+        return
+    key = f"month-{now.year}-{now.month:02d}"
+    try:
+        claim = await db.reports.find_one_and_update(
+            {"date": key, "sent": {"$ne": True}, "$or": [{"locked_until": {"$exists": False}}, {"locked_until": {"$lt": now_iso()}}]},
+            {"$set": {"locked_until": (datetime.now(timezone.utc) + timedelta(minutes=3)).isoformat()}, "$setOnInsert": {"date": key, "created_at": now_iso()}},
+            upsert=True, return_document=ReturnDocument.AFTER,
+        )
+    except DuplicateKeyError:
+        return
+    if claim:
+        res = await send_monthly_report(now.year, now.month)
+        await db.reports.update_one({"date": key}, {"$set": {"sent": res["sent"], "profit": res["profit"]}})
 
 
 @api.get("/admin/orders/{oid}")

@@ -51,7 +51,13 @@ export default function Orders() {
   return (
     <View style={styles.root}>
       <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
-        <Text style={styles.h1}>Siparişler</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+          <Text style={styles.h1}>Siparişler</Text>
+          <Pressable onPress={() => router.push("/reports")} style={styles.reportBtn} testID="open-reports-button">
+            <Ionicons name="stats-chart" size={18} color={colors.onBrandPrimary} />
+            <Text style={styles.reportBtnText}>Raporlar</Text>
+          </Pressable>
+        </View>
         <View style={styles.statsRow}>
           <View style={styles.stat} testID="stat-new-orders">
             <Text style={styles.statVal}>{stats.data?.new ?? "–"}</Text>
@@ -123,6 +129,8 @@ const useStyles = makeStyles((c) => ({
   stat: { flex: 1, backgroundColor: c.surfaceSecondary, borderRadius: 12, padding: 12 },
   statVal: { fontSize: 20, fontWeight: "800", color: c.brandPrimary },
   statLbl: { fontSize: 12, color: c.muted, marginTop: 2 },
+  reportBtn: { flexDirection: "row", alignItems: "center", gap: 6, height: 44, paddingHorizontal: 14, borderRadius: 999, backgroundColor: c.brandPrimary },
+  reportBtnText: { color: c.onBrandPrimary, fontWeight: "700", fontSize: 14 },
   profitRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8, backgroundColor: c.brandTertiary, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 },
   profitVal: { fontSize: 15, fontWeight: "800", color: c.success },
   card: { backgroundColor: c.surface, borderRadius: 12, padding: 16, borderWidth: 1, borderColor: c.border, gap: 4 },

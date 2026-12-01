@@ -48,6 +48,11 @@ E-posta+şifre admin girişi; bildirim e-postası admin panelden değişir (vars
 - Load protection: TTL caches (products/categories/settings, image bytes LRU 200MB), storefront HTML cache, auto-retry, global JSON 500 handler, rate limits (login 10/5min, orders 25/5min, track 20/5min; proxy-added IP)
 - 'Bildirimi Test Et' button; background polling for local alerts
 
+## Implemented (2026-12-01, iteration 7)
+- Sales/profit reports screen with presets (Bugün, Dün, Bu/Geçen Hafta, Bu/Geçen Ay) + custom date range; daily bars, top profit products, categories
+- Monthly profit report email (last day 23:50 Istanbul, retry lock) + manual send
+- Real product photos from Open Food Facts (barcode, then name match) replacing AI-generated images: import option, per-product 'İnternetten Gerçek Fotoğraf Bul', bulk refresh of AI/imported photos
+
 ## Backlog
 - P1: rate limiting on public order + login; category delete confirmation; clear stale storefront toast/inline errors
 - P1: update category existence check on product edit; 404 for missing deletes; stock patch ignoring deleted

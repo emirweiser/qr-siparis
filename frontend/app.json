@@ -76,7 +76,8 @@
           "cameraPermission": "Barkod okutup ürünleri hızlı bulmak için",
           "recordAudioAndroid": false
         }
-      ]
+      ],
+      "@react-native-community/datetimepicker"
     ],
     "experiments": {
       "typedRoutes": true

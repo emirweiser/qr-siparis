@@ -14,6 +14,7 @@
   "dependencies": {
     "@expo/metro-runtime": "58.0.15",
     "@react-native-async-storage/async-storage": "2.2.0",
+    "@react-native-community/datetimepicker": "9.2.1",
     "@react-native-vector-icons/ionicons": "14.0.0",
     "@tanstack/react-query": "5.102.8",
     "date-fns": "4.1.0",

@@ -44,6 +44,23 @@ export default function ProductForm() {
   const [vatRate, setVatRate] = useState(20);
   const [scanOpen, setScanOpen] = useState(false);
   const [cost, setCost] = useState("");
+  const [finding, setFinding] = useState(false);
+  const findWebPhoto = async () => {
+    if (name.trim().length < 2 && !barcode.trim()) return toast("Önce ürün adını veya barkodu girin", "error");
+    setFinding(true);
+    try {
+      const r = await api<{ path: string; url: string }>("/admin/find-photo", { method: "POST", body: { name: name.trim() || barcode.trim(), barcode: barcode.trim() || null } });
+      setAi(null);
+      setImagePath(r.path);
+      setImageUrl(r.url);
+      haptic("success");
+      toast("Gerçek ürün fotoğrafı bulundu, kaydetmeyi unutmayın");
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setFinding(false);
+    }
+  };
   const priceNum = parseFloat(price.replace(",", ".")) || 0;
   const costNum = parseFloat(cost.replace(",", "."));
   const profit = cost.trim() && priceNum > 0 && !isNaN(costNum) ? priceNum - costNum : null;
@@ -208,6 +225,7 @@ export default function ProductForm() {
           </View>
         )}
         {!!imagePath && <Button title="Fotoğrafı Kaldır" variant="ghost" onPress={() => { setImagePath(null); setImageUrl(null); }} testID="remove-photo-button" />}
+        <Button title="İnternetten Gerçek Fotoğraf Bul" icon="globe-outline" variant="ghost" onPress={findWebPhoto} loading={finding} testID="find-web-photo-button" />
 
         <View style={{ height: 16 }} />
         <Field label="Ürün Adı" testID="product-name-input" value={name} onChangeText={setName} placeholder="Örn: Efes Pilsen 50cl" error={errors.name} />

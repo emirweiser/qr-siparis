@@ -45,6 +45,19 @@ export default function ImportScreen() {
     }, 3000);
   };
 
+  const refreshPhotos = async () => {
+    setBusy(true);
+    try {
+      const data = await api<{ id: string; total: number }>("/admin/products/refresh-photos", { method: "POST" });
+      setJob({ id: data.id, status: "running", total: data.total, processed: 0, results: [] });
+      poll(data.id);
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pick = async () => {
     const res = await DocumentPicker.getDocumentAsync({
       type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel", "text/csv", "text/comma-separated-values", "*/*"],
@@ -98,13 +111,14 @@ export default function ImportScreen() {
 
         <View style={[styles.card, styles.row]}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.title}>Fotoğrafları yapay zeka bulsun</Text>
-            <Text style={styles.small}>Ürün adına göre beyaz arka planlı ürün görseli oluşturulur (ürün başına ~10 sn)</Text>
+            <Text style={styles.title}>Gerçek ürün fotoğrafı bulunsun</Text>
+            <Text style={styles.small}>Barkod veya ürün adıyla internetteki ürün veritabanında (Open Food Facts) gerçek fotoğraf aranır. Bulunamazsa fotoğrafı kendiniz çekebilirsiniz.</Text>
           </View>
           <Switch testID="import-gen-images-switch" value={genImages} onValueChange={setGenImages} trackColor={{ true: colors.brandPrimary, false: colors.surfaceTertiary }} thumbColor={colors.surface} />
         </View>
 
         <Button title="Excel / CSV Dosyası Seç" icon="cloud-upload-outline" onPress={pick} loading={busy} disabled={job?.status === "running"} testID="import-pick-file-button" />
+        <Button title="Yapay Zeka Fotoğraflarını Gerçek Fotoğrafla Değiştir" icon="images-outline" variant="secondary" onPress={refreshPhotos} loading={busy} disabled={job?.status === "running"} testID="refresh-photos-button" />
 
         {job && (
           <View style={styles.card} testID="import-progress">
