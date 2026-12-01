@@ -1,10 +1,12 @@
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useQuery } from "@tanstack/react-query";
+import * as Notifications from "expo-notifications";
 import { Redirect, Tabs } from "expo-router";
 import { NativeTabs } from "expo-router/unstable-native-tabs";
+import { useEffect, useRef } from "react";
 import { Platform } from "react-native";
 
-import { api } from "@/src/api";
+import { api, Order, PAYMENT_LABELS, tl } from "@/src/api";
 import { useAuth } from "@/src/auth";
 import { usesNativeTabs } from "@/src/navigation";
 import { useTheme } from "@/src/theme";
@@ -18,8 +20,40 @@ export default function TabsLayout() {
     refetchInterval: 15000,
     enabled: !!admin,
   });
+  const { data: newOrders } = useQuery({
+    queryKey: ["orders", "new-watch"],
+    queryFn: () => api<Order[]>("/admin/orders?status=new&limit=20"),
+    refetchInterval: 15000,
+    enabled: !!admin,
+  });
+  const seen = useRef<Set<string> | null>(null);
+
+  // In-app alert: works in Expo Go too (remote push needs a real build). Fires a local
+  // notification with sound whenever a new order shows up while the app is open/backgrounded.
+  useEffect(() => {
+    if (!newOrders) return;
+    if (seen.current === null) {
+      seen.current = new Set(newOrders.map((o) => o.id));
+      return;
+    }
+    const fresh = newOrders.filter((o) => !seen.current!.has(o.id));
+    fresh.forEach((o) => seen.current!.add(o.id));
+    if (!fresh.length || Platform.OS === "web") return;
+    fresh.forEach((o) => {
+      Notifications.scheduleNotificationAsync({
+        content: {
+          title: `🛎 Yeni Sipariş #${o.order_no}`,
+          body: `${o.customer_name} • ${tl(o.total)} • ${PAYMENT_LABELS[o.payment_method]}`,
+          sound: "siparis_alarm.wav",
+          data: { action_url: `/order/${o.id}` },
+        },
+        trigger: Platform.OS === "android" ? { channelId: "siparis" } as any : null,
+      }).catch(() => {});
+    });
+  }, [newOrders]);
 
   if (!loading && !admin) return <Redirect href="/login" />;
+
   const badge = stats?.new ? String(stats.new) : undefined;
 
   if (usesNativeTabs) {

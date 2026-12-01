@@ -36,6 +36,13 @@ E-posta+şifre admin girişi; bildirim e-postası admin panelden değişir (vars
 - Excel/CSV import (Ürün Adı, Stok, Fiyat, Kategori): AI estimates missing price/category/description, optional AI product photo by name; existing names update stock; dedupe + categories pre-created; background job with progress
 - Storefront re-themed navy + gold to match owner's banner; owner banner set
 
+## Implemented (2026-12-01, iteration 5)
+- KDV (VAT) per product (1/10/20, prices incl. VAT), order vat_total, storefront + email KDV line
+- Barcode per product (manual + camera scan, Excel 'Barkod'/'KDV' columns, uniqueness), admin search by barcode scan
+- Order packing via barcode scanning (packed counts, manual +/-), 'Paket Hazır – Yola Çıkar' when complete
+- Product deletion via long-press multi-select + bulk delete (removed from edit page)
+- In-app local new-order notification (Expo Go compatible while app open)
+
 ## Backlog
 - P1: rate limiting on public order + login; category delete confirmation; clear stale storefront toast/inline errors
 - P1: update category existence check on product edit; 404 for missing deletes; stock patch ignoring deleted

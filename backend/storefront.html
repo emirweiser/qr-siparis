@@ -330,7 +330,7 @@ function renderCartSheet() {
       <button class="${pay === 'cash' ? 'active' : ''}" data-pay="cash" data-testid="payment-cash-button">💵 Kapıda Nakit</button>
       <button class="${pay === 'card' ? 'active' : ''}" data-pay="card" data-testid="payment-card-button">💳 Kapıda Kart</button>
     </div>
-    <div class="summary" data-testid="order-summary"><div><span>Ara Toplam</span><span>${tl(sub)}</span></div><div><span>Teslimat</span><span>${fee > 0 ? tl(fee) : 'Ücretsiz'}</span></div><div class="tot"><span>Toplam</span><span data-testid="order-total">${tl(sub + fee)}</span></div></div>
+    <div class="summary" data-testid="order-summary"><div><span>Ara Toplam</span><span>${tl(sub)}</span></div><div><span>Teslimat</span><span>${fee > 0 ? tl(fee) : 'Ücretsiz'}</span></div><div class="tot"><span>Toplam</span><span data-testid="order-total">${tl(sub + fee)}</span></div><div style="font-size:12px;color:var(--muted)"><span>Fiyatlara KDV dahildir</span><span data-testid="order-vat">KDV: ${tl(cartLines().reduce((s, l) => { const r = l.p.vat_rate ?? 20; return s + l.p.price * l.qty * r / (100 + r); }, 0))}</span></div></div>
     <div class="terms" data-testid="terms-box">
       <div class="terms-text">
         <b>Satış ve Teslimat Koşulları</b>

@@ -1,0 +1,47 @@
+{
+  "summary": "Iteration 5 covered barcode, KDV (VAT), packing scan and bulk delete. Backend: 12/12 pytest pass (tests/test_iter5_barcode_vat_packing.py, -n 0). Product create/update with barcode and vat_rate works (whitespace in barcodes is stripped; vat 5/18/100/-1 -> 400). Duplicate barcode -> 400 on create and update. by-barcode returns 200, or 404 for an unknown code, or 401 without a token. Public /api/products has no barcode. bulk-delete soft-deletes (empty ids -> 422). Order items store barcode, vat_rate and packed=0. vat_total is correct (600@10% + 300@20% = 104.55). Scan increments packed and sets complete when all items are packed. Over-scan -> 400, unknown code -> 404, delta -1/+1 works, delta 2 -> 422. Excel import with Barkod and KDV columns (0.2 -> 20) matches existing products by barcode first, then by name. Admin UI at 390x844 was tested with manual barcode entry. Order detail works: packing-progress, pack-inc/dec, packing-scan-button (also sets the order to Hazırlanıyor), scan-result messages (ok, not in order, already fully packed), scanner closes when everything is packed, packing-approve-button sets the order to Yolda, and order-vat-total shows 104,55 ₺. Products list works: barcode search, long-press selection, tap to toggle, 'N seçildi' counter, selection-cancel, bulk-delete-button then bulk-delete-confirm deletes 2 products. products-scan-barcode-button with a known barcode opens the edit page; with an unknown barcode it opens /product/new?barcode=... with the field prefilled. Product form: barcode input, form scan button fills the field, VAT chips select and persist, duplicate barcode shows a toast, and there is no product-delete-button. Storefront checkout shows 'Fiyatlara KDV dahildir' and order-vat (KDV 5,94 ₺ for 600 ₺ at 1%, correct). Camera and local notifications could not be tested on web; they were code-reviewed only. Deprecated packages: none (expo-av, expo-barcode-scanner and expo-background-fetch are not used; expo-camera CameraView is used). Console warning: expo-router/unstable-native-tabs is deprecated.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/admin/orders/{id}/scan", "issue": "Scanning and packing are allowed on cancelled or delivered orders. There is no status guard."},
+      {"endpoint": "products.barcode index", "issue": "The barcode index is not unique. Uniqueness is only checked in app code (assert_barcode_free), so concurrent creates or an Excel import with two rows sharing a barcode could produce duplicates. The import path never calls assert_barcode_free when a row is matched by name and given a barcode that already belongs to another product."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Order detail cold start / deep link", "issue": "Opening /order/{id} directly (page load or cold start) fires GET /api/admin/orders/{id} before the auth token is loaded. The request returns 401 and the screen shows 'Sipariş bulunamadı' with no retry. This matters for notification taps (action_url /order/{id}) when the app was killed. The query should wait for auth (enabled: !!admin) or retry on 401. Reference: app/order/[id].tsx:43", "testID": "order-detail", "priority": "MEDIUM"},
+      {"component": "Products scan with unknown barcode", "issue": "onScan catches every error (network failure, 401, 500) as 'product not found' and opens /product/new. Only a 404 should do that. The 'not found' toast also uses the error style and overlaps the header and close button. Reference: app/(tabs)/products.tsx onScan", "testID": "products-scan-barcode-button", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Order detail packing", "issues": ["pack-inc-*/pack-dec-* buttons are 36x36, below the 44pt minimum touch target", "Disabled +/- buttons look the same as enabled ones"]},
+      {"screen": "Product edit", "issues": ["A product with stock_qty=null (unlimited, e.g. created by API or older data) cannot be saved until a stock number is entered. The 'Stok adedi girin' error is easy to miss because the barcode/VAT section is below it (existing behavior from iteration 3)"]}
+    ],
+    "react_native_issues": [
+      {"component": "expo-router/unstable-native-tabs", "issue": "Console warning: 'expo-router/unstable-native-tabs is deprecated. Use expo-router/native-tabs instead.' Reference: src/navigation / app/(tabs)/_layout.tsx"},
+      {"component": "In-app new-order local notification (code review)", "issue": "Polling uses react-query refetchInterval (15s). JS timers and react-query refetch are suspended when the app is in the background, so the alert only fires reliably while the app is in the foreground, not 'backgrounded' as the comment says. The custom sound 'siparis_alarm.wav' and the 'siparis' channel sound do not work in Expo Go and need a native build. Reference: app/(tabs)/_layout.tsx:31-53"}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter5_barcode_vat_packing.py", "/app/backend/tests/iter5_ui_helper.py", "/app/test_reports/pytest/iter5.xml"],
+  "action_items": [
+    "order/[id].tsx: wait for auth before running the order query (enabled: !!admin from useAuth) or refetch after the token loads. Today a cold-start or notification deep link shows 'Sipariş bulunamadı'.",
+    "products.tsx onScan: open /product/new only on a 404. Show other errors as errors, and use an info-style toast for the 'not found, add as new' case.",
+    "Optional: block /admin/orders/{id}/scan on cancelled or delivered orders, and hide packing-scan-button for them.",
+    "Optional: make the products.barcode index unique (partial index on non-deleted products with a barcode), or check barcode conflicts in Excel import.",
+    "Increase pack-inc/pack-dec touch targets to at least 44x44 (or add hitSlop) and style the disabled state.",
+    "Replace expo-router/unstable-native-tabs with expo-router/native-tabs.",
+    "Tell the user the in-app new-order alert only works while the app is open in the foreground in Expo Go. Background alerts with a custom sound need a dev or production build."
+  ],
+  "critical_code_review_comments": [
+    "vat_total formula line*rate/(100+rate) is correct and also shown in the email ('Dahil KDV').",
+    "update_product sends the whole model, so a PUT without barcode/vat_rate resets barcode to null and VAT to 20. The UI always sends both, so this is fine there, but other API clients could hit it.",
+    "When import matches a product by barcode, it does not update the name. This is acceptable but worth noting."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter5_barcode_vat_packing.py", "/app/backend/tests/iter5_ui_helper.py"],
+  "success_rate": {"backend": "100% (12/12)", "frontend": "100% of requested flows (2 minor issues and 1 medium deep-link issue found)"},
+  "seed_data_creation": "Created TEST_ products and 3 TEST orders in total (2 from pytest runs, 1 from UI). All test orders were cancelled and all test products soft-deleted by id. Settings were not changed. Test product A's VAT was changed to 1 and its stock to 50 through the UI before it was deleted.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run pytest with -n 0 and EXPO_PUBLIC_BACKEND_URL exported from frontend/.env. POST /api/orders returns only {id, order_no, total, status}; GET /api/admin/orders/{id} returns full details. min_order is 500, so use product price 300 with qty >= 2. On web, reloading the page drops the session, so navigate through the UI after login (Ürünler tab, order-card-{no}). Long-press works with mouse.down, an 800ms wait, then mouse.up. The scanner modal on web shows a camera permission box; use manual-barcode-input and manual-barcode-submit.",
+  "rca_of_issue": "Order detail 'Sipariş bulunamadı' on direct load: the app/order/[id].tsx useQuery has no enabled guard. src/api.ts uses memToken, which is set only after auth hydration, so the first request has no Authorization header -> 401 -> q.data undefined -> EmptyState. The (tabs) screens avoid this because their queries use enabled: !!admin."
+}

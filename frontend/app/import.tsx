@@ -87,13 +87,13 @@ export default function ImportScreen() {
           <Text style={styles.title}>Dosya formatı</Text>
           <Text style={styles.body}>Excel (.xlsx) veya CSV dosyasının ilk satırına şu başlıkları yazın:</Text>
           <View style={styles.table}>
-            {["Ürün Adı", "Stok", "Fiyat", "Kategori"].map((h, i) => (
+            {["Ürün Adı", "Stok", "Fiyat", "Kategori", "Barkod", "KDV"].map((h, i) => (
               <View key={h} style={[styles.cell, i < 2 && styles.cellReq]}>
                 <Text style={[styles.cellText, i < 2 && { color: colors.onBrandPrimary }]}>{h}</Text>
               </View>
             ))}
           </View>
-          <Text style={styles.small}>Ürün Adı ve Stok zorunlu. Fiyat boşsa yapay zeka tahmin eder, kategori boşsa otomatik seçilir. Aynı isimde ürün varsa stoğu güncellenir.</Text>
+          <Text style={styles.small}>Ürün Adı ve Stok zorunlu. Fiyat boşsa yapay zeka tahmin eder, kategori boşsa otomatik seçilir. KDV: 1, 10 veya 20 (boşsa alkol/tütün %20, diğerleri %1). Aynı barkod veya isimde ürün varsa stoğu güncellenir.</Text>
         </View>
 
         <View style={[styles.card, styles.row]}>
@@ -139,8 +139,8 @@ const useStyles = makeStyles((c) => ({
   title: { fontSize: 16, fontWeight: "800", color: c.onSurface },
   body: { fontSize: 14, color: c.onSurfaceSecondary },
   small: { fontSize: 12, color: c.muted },
-  table: { flexDirection: "row", gap: 4 },
-  cell: { flex: 1, paddingVertical: 8, borderRadius: 6, backgroundColor: c.surfaceTertiary, alignItems: "center" },
+  table: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
+  cell: { width: "32%", flexGrow: 1, paddingVertical: 8, borderRadius: 6, backgroundColor: c.surfaceTertiary, alignItems: "center" },
   cellReq: { backgroundColor: c.brandPrimary },
   cellText: { fontSize: 12, fontWeight: "700", color: c.onSurfaceSecondary },
   bar: { height: 8, borderRadius: 4, backgroundColor: c.surfaceTertiary, overflow: "hidden" },

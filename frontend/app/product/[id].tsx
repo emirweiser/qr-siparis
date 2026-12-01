@@ -9,6 +9,7 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { aiProductPhoto, AiPhotoResult, api, Category, fileUrl, Product } from "@/src/api";
+import { BarcodeScanner } from "@/src/components/barcode-scanner";
 import { useToast } from "@/src/components/toast";
 import { Button, Field, haptic } from "@/src/components/ui";
 import { makeStyles, useTheme } from "@/src/theme";
@@ -38,7 +39,10 @@ export default function ProductForm() {
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [permBlocked, setPermBlocked] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const { barcode: barcodeParam } = useLocalSearchParams<{ barcode?: string }>();
+  const [barcode, setBarcode] = useState(barcodeParam ?? "");
+  const [vatRate, setVatRate] = useState(20);
+  const [scanOpen, setScanOpen] = useState(false);
   const [stock, setStock] = useState("");
   const [ai, setAi] = useState<AiPhotoResult | null>(null);
   const [useOriginal, setUseOriginal] = useState(false);
@@ -67,6 +71,8 @@ export default function ProductForm() {
       setImagePath(existing.image_path);
       setImageUrl(existing.image_url);
       setStock(existing.stock_qty === null || existing.stock_qty === undefined ? "" : String(existing.stock_qty));
+      setBarcode(existing.barcode ?? "");
+      setVatRate(existing.vat_rate ?? 20);
     }
   }, [existing]);
 
@@ -126,26 +132,12 @@ export default function ProductForm() {
       const stockQty = parseInt(stock, 10);
       const origStock = existing?.stock_qty === null || existing?.stock_qty === undefined ? "" : String(existing.stock_qty);
       const stockChanged = isNew || stock !== origStock;
-      const body: Record<string, any> = { name: name.trim(), description: description.trim(), price: p, category_id: categoryId, image_path: imagePath, in_stock: stockQty > 0 && inStock };
+      const body: Record<string, any> = { name: name.trim(), description: description.trim(), price: p, category_id: categoryId, image_path: imagePath, in_stock: stockQty > 0 && inStock, barcode: barcode.trim() || null, vat_rate: vatRate };
       if (stockChanged) body.stock_qty = stockQty; // unchanged stock is not sent, so orders placed meanwhile aren't overwritten
       await api(isNew ? "/admin/products" : `/admin/products/${id}`, { method: isNew ? "POST" : "PUT", body });
       await qc.invalidateQueries({ queryKey: ["products"] });
       haptic("success");
       toast(isNew ? "Ürün eklendi" : "Ürün güncellendi");
-      router.back();
-    } catch (e: any) {
-      toast(e.message, "error");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const remove = async () => {
-    setSaving(true);
-    try {
-      await api(`/admin/products/${id}`, { method: "DELETE" });
-      await qc.invalidateQueries({ queryKey: ["products"] });
-      toast("Ürün silindi");
       router.back();
     } catch (e: any) {
       toast(e.message, "error");
@@ -220,6 +212,25 @@ export default function ProductForm() {
         <Text style={styles.aiSub}>Stok 0&apos;a düşünce ürün otomatik satıştan kalkar ve size e-posta gelir.</Text>
         <View style={{ height: 12 }} />
 
+        <Text style={styles.label}>Barkod</Text>
+        <View style={styles.barcodeRow}>
+          <View style={{ flex: 1 }}>
+            <Field label="" testID="product-barcode-input" value={barcode} onChangeText={(t) => setBarcode(t.replace(/\s/g, ""))} placeholder="Barkod numarası (isteğe bağlı)" keyboardType="number-pad" />
+          </View>
+          <Pressable onPress={() => setScanOpen(true)} style={styles.scanBtn} testID="product-scan-barcode-button">
+            <Ionicons name="barcode-outline" size={24} color={colors.onBrandPrimary} />
+          </Pressable>
+        </View>
+
+        <Text style={styles.label}>KDV Oranı (fiyata dahil)</Text>
+        <View style={{ flexDirection: "row", gap: 8, marginBottom: 16 }}>
+          {[1, 10, 20].map((r) => (
+            <Pressable key={r} testID={`product-vat-${r}`} onPress={() => setVatRate(r)} style={[styles.chip, { flex: 1, alignItems: "center", height: 44 }, vatRate === r && styles.chipActive]}>
+              <Text style={[styles.chipText, vatRate === r && styles.chipTextActive]}>%{r}</Text>
+            </Pressable>
+          ))}
+        </View>
+
         <Text style={styles.label}>Kategori</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }} style={{ flexGrow: 0, marginBottom: 4 }}>
           {categories.data?.map((c) => (
@@ -239,20 +250,8 @@ export default function ProductForm() {
         </View>
 
         <Button title={isNew ? "Ürünü Ekle" : "Kaydet"} onPress={save} loading={saving} disabled={uploading} testID="product-save-button" style={{ marginTop: 24 }} />
-        {!isNew && (
-          confirmDelete ? (
-            <View style={styles.confirm}>
-              <Text style={styles.permText}>Bu ürünü silmek istediğinize emin misiniz?</Text>
-              <View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
-                <Button title="Vazgeç" variant="secondary" style={{ flex: 1 }} onPress={() => setConfirmDelete(false)} testID="product-delete-cancel" />
-                <Button title="Sil" variant="danger" style={{ flex: 1 }} onPress={remove} testID="product-delete-confirm" />
-              </View>
-            </View>
-          ) : (
-            <Button title="Ürünü Sil" variant="danger" onPress={() => setConfirmDelete(true)} testID="product-delete-button" style={{ marginTop: 12 }} />
-          )
-        )}
       </KeyboardAwareScrollView>
+      <BarcodeScanner visible={scanOpen} onClose={() => setScanOpen(false)} onScanned={(c) => { setBarcode(c); haptic("success"); toast(`Barkod: ${c}`); }} title="Ürün Barkodunu Okut" />
     </View>
   );
 }
@@ -283,4 +282,6 @@ const useStyles = makeStyles((c) => ({
   stockTitle: { fontSize: 16, fontWeight: "700", color: c.onSurface },
   stockSub: { fontSize: 12, color: c.muted, marginTop: 2 },
   confirm: { marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: c.surfaceSecondary },
+  barcodeRow: { flexDirection: "row", gap: 8, alignItems: "flex-start", marginTop: -6 },
+  scanBtn: { width: 52, height: 48, borderRadius: 12, backgroundColor: c.brandPrimary, alignItems: "center", justifyContent: "center", marginTop: 6 },
 }));

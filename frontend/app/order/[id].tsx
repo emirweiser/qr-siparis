@@ -7,6 +7,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api, Order, OrderStatus, PAYMENT_LABELS, STATUS_LABELS, tl } from "@/src/api";
 import { useToast } from "@/src/components/toast";
+import { useAuth } from "@/src/auth";
+import { BarcodeScanner } from "@/src/components/barcode-scanner";
 import { Button, EmptyState, haptic, StatusBadge } from "@/src/components/ui";
 import { makeStyles, useTheme } from "@/src/theme";
 
@@ -21,8 +23,26 @@ export default function OrderDetail() {
   const qc = useQueryClient();
   const toast = useToast();
   const [busy, setBusy] = useState<OrderStatus | null>(null);
+  const [scanOpen, setScanOpen] = useState(false);
+  const [lastScan, setLastScan] = useState<{ ok: boolean; msg: string } | null>(null);
 
-  const q = useQuery({ queryKey: ["order", id], queryFn: () => api<Order>(`/admin/orders/${id}`) });
+  const scan = async (body: { code?: string; product_id?: string; delta?: number }) => {
+    try {
+      const r = await api<{ order: Order; item_name: string; packed: number; qty: number; complete: boolean }>(`/admin/orders/${id}/scan`, { method: "POST", body });
+      qc.setQueryData(["order", id], r.order);
+      haptic(r.complete ? "success" : "light");
+      const msg = r.complete ? "Tüm ürünler pakette ✓" : `${r.item_name} ${r.packed}/${r.qty}`;
+      setLastScan({ ok: true, msg });
+      if (r.complete) setScanOpen(false);
+    } catch (e: any) {
+      haptic("medium");
+      setLastScan({ ok: false, msg: e.message });
+      if (!scanOpen) toast(e.message, "error");
+    }
+  };
+
+  const { admin } = useAuth();
+  const q = useQuery({ queryKey: ["order", id], queryFn: () => api<Order>(`/admin/orders/${id}`), enabled: !!admin });
   const o = q.data;
 
   const setStatus = async (status: OrderStatus) => {
@@ -43,6 +63,9 @@ export default function OrderDetail() {
 
   const phoneDigits = o?.phone.replace(/\D/g, "") ?? "";
   const waNumber = phoneDigits.startsWith("0") ? `9${phoneDigits}` : phoneDigits;
+  const qtyTotal = o?.items.reduce((s, i) => s + i.qty, 0) ?? 0;
+  const packedTotal = o?.items.reduce((s, i) => s + Math.min(i.qty, i.packed ?? 0), 0) ?? 0;
+  const allPacked = qtyTotal > 0 && packedTotal >= qtyTotal;
 
   return (
     <View style={styles.root}>
@@ -80,17 +103,47 @@ export default function OrderDetail() {
             </View>
           </View>
 
+          <View style={styles.card} testID="packing-card">
+            <View style={styles.row}>
+              <Text style={styles.section}>Paketleme</Text>
+              <Text style={styles.meta} testID="packing-progress">{packedTotal}/{qtyTotal} ürün</Text>
+            </View>
+            <View style={styles.bar}><View style={[styles.barFill, { width: `${Math.round((packedTotal / Math.max(1, qtyTotal)) * 100)}%` }]} /></View>
+            {o.items.map((it) => {
+              const done = (it.packed ?? 0) >= it.qty;
+              return (
+                <View key={it.product_id} style={[styles.item, done && styles.itemDone]} testID={`pack-item-${it.product_id}`}>
+                  <Ionicons name={done ? "checkmark-circle" : "ellipse-outline"} size={22} color={done ? colors.success : colors.muted} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.itemName}>{it.name}</Text>
+                    <Text style={styles.meta}>{it.barcode ? `Barkod: ${it.barcode}` : "Barkodsuz"} • {tl(it.line_total)}</Text>
+                  </View>
+                  <Pressable onPress={() => scan({ product_id: it.product_id, delta: -1 })} style={[styles.packBtn, !it.packed && styles.packBtnOff]} disabled={!it.packed} testID={`pack-dec-${it.product_id}`}>
+                    <Ionicons name="remove" size={18} color={colors.onSurface} />
+                  </Pressable>
+                  <Text style={styles.qty} testID={`pack-count-${it.product_id}`}>{it.packed ?? 0}/{it.qty}</Text>
+                  <Pressable onPress={() => scan({ product_id: it.product_id, delta: 1 })} style={[styles.packBtn, done && styles.packBtnOff]} disabled={done} testID={`pack-inc-${it.product_id}`}>
+                    <Ionicons name="add" size={18} color={colors.onSurface} />
+                  </Pressable>
+                </View>
+              );
+            })}
+            {allPacked ? (
+              o.status === "new" || o.status === "preparing" ? (
+                <Button title="Paket Hazır – Yola Çıkar" icon="checkmark-done" onPress={() => setStatus("on_the_way")} loading={busy === "on_the_way"} testID="packing-approve-button" style={{ marginTop: 12 }} />
+              ) : (
+                <Text style={[styles.meta, { marginTop: 8 }]} testID="packing-complete-text">Tüm ürünler paketlendi ✓</Text>
+              )
+            ) : (
+              <Button title="Barkod Okut ve Paketle" icon="barcode-outline" onPress={() => { setLastScan(null); setScanOpen(true); if (o.status === "new") setStatus("preparing"); }} testID="packing-scan-button" style={{ marginTop: 12 }} />
+            )}
+          </View>
+
           <View style={styles.card}>
-            <Text style={styles.section}>Ürünler</Text>
-            {o.items.map((it) => (
-              <View key={it.product_id} style={styles.item}>
-                <Text style={styles.qty}>{it.qty}×</Text>
-                <Text style={styles.itemName}>{it.name}</Text>
-                <Text style={styles.itemPrice}>{tl(it.line_total)}</Text>
-              </View>
-            ))}
+            <Text style={styles.section}>Tutar</Text>
             <View style={styles.sumRow}><Text style={styles.sumLbl}>Ara toplam</Text><Text style={styles.sumLbl}>{tl(o.subtotal)}</Text></View>
             <View style={styles.sumRow}><Text style={styles.sumLbl}>Teslimat</Text><Text style={styles.sumLbl}>{o.delivery_fee ? tl(o.delivery_fee) : "Ücretsiz"}</Text></View>
+            {o.vat_total !== undefined && <View style={styles.sumRow}><Text style={styles.sumLbl}>Dahil KDV</Text><Text style={styles.sumLbl} testID="order-vat-total">{tl(o.vat_total)}</Text></View>}
             <View style={styles.sumRow}><Text style={styles.totLbl}>Toplam</Text><Text style={styles.tot} testID="order-total">{tl(o.total)}</Text></View>
           </View>
 
@@ -117,6 +170,19 @@ export default function OrderDetail() {
           </View>
         </ScrollView>
       )}
+      <BarcodeScanner
+        visible={scanOpen}
+        onClose={() => setScanOpen(false)}
+        onScanned={(code) => scan({ code })}
+        continuous
+        title={o ? `Paketle #${o.order_no} • ${packedTotal}/${qtyTotal}` : "Paketle"}
+        footer={lastScan ? (
+          <View style={[styles.scanMsg, !lastScan.ok && styles.scanMsgErr]} testID="scan-result">
+            <Ionicons name={lastScan.ok ? "checkmark-circle" : "alert-circle"} size={20} color={lastScan.ok ? colors.success : colors.error} />
+            <Text style={styles.scanMsgText}>{lastScan.msg}</Text>
+          </View>
+        ) : <Text style={styles.meta}>Siparişteki ürünlerin barkodunu okutun</Text>}
+      />
     </View>
   );
 }
@@ -138,6 +204,14 @@ const useStyles = makeStyles((c) => ({
   actions: { flexDirection: "row", gap: 8, marginTop: 16 },
   section: { fontSize: 16, fontWeight: "800", color: c.onSurface, marginBottom: 8 },
   item: { flexDirection: "row", alignItems: "center", paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: c.divider, gap: 8 },
+  itemDone: { opacity: 0.75 },
+  packBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: c.surfaceSecondary, alignItems: "center", justifyContent: "center" },
+  packBtnOff: { opacity: 0.35 },
+  bar: { height: 8, borderRadius: 4, backgroundColor: c.surfaceTertiary, overflow: "hidden", marginBottom: 4 },
+  barFill: { height: 8, backgroundColor: c.success },
+  scanMsg: { flexDirection: "row", alignItems: "center", gap: 8, padding: 12, borderRadius: 12, backgroundColor: c.brandTertiary },
+  scanMsgErr: { backgroundColor: c.surfaceSecondary, borderWidth: 1, borderColor: c.error },
+  scanMsgText: { flex: 1, fontSize: 15, fontWeight: "700", color: c.onSurface },
   qty: { fontWeight: "800", color: c.brandPrimary, width: 32 },
   itemName: { flex: 1, fontSize: 15, color: c.onSurface },
   itemPrice: { fontSize: 15, fontWeight: "600", color: c.onSurface },

@@ -11,7 +11,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.emergent.qrsiparis.ptbj3p",
       "infoPlist": {
-        "NSCameraUsageDescription": "Ürün fotoğrafı çekmek için kamerayı kullanır",
+        "NSCameraUsageDescription": "Barkod okutmak ve ürün fotoğrafı çekmek için",
         "NSPhotoLibraryUsageDescription": "Galeriden ürün fotoğrafı eklemek için",
         "UIBackgroundModes": [
           "remote-notification"
@@ -68,6 +68,13 @@
         {
           "photosPermission": "Galeriden ürün fotoğrafı eklemek için",
           "cameraPermission": "Ürün fotoğrafı çekmek için kamerayı kullanır"
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Barkod okutup ürünleri hızlı bulmak için",
+          "recordAudioAndroid": false
         }
       ]
     ],

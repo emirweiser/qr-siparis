@@ -70,6 +70,7 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("category_id", ASCENDING)], name="category_id"),
         IndexModel([("deleted", ASCENDING), ("name", ASCENDING)], name="deleted_name"),
+        IndexModel([("barcode", ASCENDING)], name="barcode"),
     ],
     "reports": [IndexModel([("date", ASCENDING)], name="date", unique=True)],
     "import_jobs": [IndexModel([("id", ASCENDING)], name="id", unique=True)],
@@ -290,12 +291,33 @@ class ProductBody(BaseModel):
     image_path: Optional[str] = None
     in_stock: bool = True
     stock_qty: Optional[int] = Field(default=None, ge=0, le=100000)
+    barcode: Optional[str] = Field(default=None, max_length=64)
+    vat_rate: int = Field(default=20)
+
+
+def clean_barcode(v: Optional[str]) -> Optional[str]:
+    v = re.sub(r"\s", "", v or "")
+    return v or None
+
+
+async def assert_barcode_free(code: Optional[str], pid: Optional[str] = None) -> None:
+    if not code:
+        return
+    q = {"barcode": code, "deleted": {"$ne": True}}
+    if pid:
+        q["id"] = {"$ne": pid}
+    other = await db.products.find_one(q, {"_id": 0, "name": 1})
+    if other:
+        raise HTTPException(400, f"Bu barkod zaten '{other['name']}' ürününde kayıtlı")
 
 
 def product_data(body: "ProductBody", partial: bool = False) -> dict:
+    if body.vat_rate not in (0, 1, 10, 20):
+        raise HTTPException(400, "KDV oranı %0, %1, %10 veya %20 olmalı")
     d = body.model_dump(exclude_unset=partial) if partial else body.model_dump()
     if partial:
         d = {**body.model_dump(exclude={"stock_qty"}), **({"stock_qty": d["stock_qty"]} if "stock_qty" in d else {})}
+    d["barcode"] = clean_barcode(d.get("barcode"))
     if d.get("stock_qty") is not None and d["stock_qty"] <= 0:
         d["in_stock"] = False
     return d
@@ -304,34 +326,65 @@ def product_data(body: "ProductBody", partial: bool = False) -> dict:
 def product_out(p: dict) -> dict:
     p.pop("_id", None)
     p.setdefault("stock_qty", None)
+    p.setdefault("barcode", None)
+    p.setdefault("vat_rate", 20)
     p["image_url"] = f"/api/files/{p['image_path']}" if p.get("image_path") else None
+    return p
+
+
+def public_product(p: dict) -> dict:
+    p = product_out(p)
+    p.pop("barcode", None)  # barcodes are for staff only
     return p
 
 
 @api.get("/products")
 async def list_products():
     items = await db.products.find({"deleted": {"$ne": True}}, {"_id": 0}).sort("name", 1).to_list(2000)
-    return [product_out(p) for p in items]
+    return [public_product(p) for p in items]
 
 
 @api.get("/admin/products")
 async def admin_products(admin=Depends(current_admin)):
-    return await list_products()
+    items = await db.products.find({"deleted": {"$ne": True}}, {"_id": 0}).sort("name", 1).to_list(2000)
+    return [product_out(p) for p in items]
+
+
+@api.get("/admin/products/by-barcode/{code}")
+async def product_by_barcode(code: str, admin=Depends(current_admin)):
+    p = await db.products.find_one({"barcode": clean_barcode(code), "deleted": {"$ne": True}}, {"_id": 0})
+    if not p:
+        raise HTTPException(404, "Bu barkodla ürün bulunamadı")
+    return product_out(p)
+
+
+class BulkDeleteBody(BaseModel):
+    ids: List[str] = Field(min_length=1, max_length=500)
+
+
+@api.post("/admin/products/bulk-delete")
+async def bulk_delete_products(body: BulkDeleteBody, admin=Depends(current_admin)):
+    r = await db.products.update_many({"id": {"$in": body.ids}}, {"$set": {"deleted": True}})
+    return {"deleted": r.modified_count}
 
 
 @api.post("/admin/products")
 async def create_product(body: ProductBody, admin=Depends(current_admin)):
     if not await db.categories.find_one({"id": body.category_id}):
         raise HTTPException(400, "Kategori bulunamadı")
-    doc = {**product_data(body), "id": str(uuid.uuid4()), "deleted": False, "created_at": now_iso()}
+    data = product_data(body)
+    await assert_barcode_free(data["barcode"])
+    doc = {**data, "id": str(uuid.uuid4()), "deleted": False, "created_at": now_iso()}
     await db.products.insert_one(doc)
     return product_out(doc)
 
 
 @api.put("/admin/products/{pid}")
 async def update_product(pid: str, body: ProductBody, admin=Depends(current_admin)):
+    data = product_data(body, partial=True)
+    await assert_barcode_free(data["barcode"], pid)
     r = await db.products.find_one_and_update(
-        {"id": pid, "deleted": {"$ne": True}}, {"$set": product_data(body, partial=True)},
+        {"id": pid, "deleted": {"$ne": True}}, {"$set": data},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER,
     )
     if not r:
@@ -512,6 +565,8 @@ IMPORT_COLS = {
     "stock": ["stok", "stok adedi", "stok adet", "adet", "miktar", "stock", "qty"],
     "price": ["fiyat", "satış fiyatı", "satis fiyati", "fiyat (tl)", "fiyat tl", "tutar", "price"],
     "category": ["kategori", "category", "grup"],
+    "barcode": ["barkod", "barkod no", "barcode", "ean", "barkod numarası"],
+    "vat": ["kdv", "kdv oranı", "kdv %", "kdv(%)", "vat"],
 }
 
 
@@ -562,7 +617,15 @@ def parse_sheet(data: bytes, filename: str) -> list[dict]:
         stock = _num(r.get(mapping["stock"])) if "stock" in mapping else None
         price = _num(r.get(mapping["price"])) if "price" in mapping else None
         cat = r.get(mapping["category"]) if "category" in mapping else None
+        bc = r.get(mapping["barcode"]) if "barcode" in mapping else None
+        if isinstance(bc, float):
+            bc = None if bc != bc else str(int(bc))
+        vat = _num(r.get(mapping["vat"])) if "vat" in mapping else None
+        if vat is not None and 0 < vat < 1:
+            vat = vat * 100  # 0.2 -> 20
         rows.append({
+            "barcode": clean_barcode(str(bc)) if bc is not None and str(bc) != "nan" else None,
+            "vat": int(round(vat)) if vat is not None and int(round(vat)) in (0, 1, 10, 20) else None,
             "name": str(name).strip()[:100],
             "stock": max(0, int(stock)) if stock is not None else 0,
             "price": round(price, 2) if price and price > 0 else None,
@@ -619,9 +682,17 @@ async def import_row(job_id: str, row: dict, gen_images: bool, categories: list[
                 await db.categories.insert_one(dict(c))
                 categories.append(c)
             cat_id = c["id"]
-        existing = await db.products.find_one({"name": {"$regex": f"^{re.escape(row['name'])}$", "$options": "i"}, "deleted": {"$ne": True}}, {"_id": 0})
+        existing = None
+        if row.get("barcode"):
+            existing = await db.products.find_one({"barcode": row["barcode"], "deleted": {"$ne": True}}, {"_id": 0})
+        if not existing:
+            existing = await db.products.find_one({"name": {"$regex": f"^{re.escape(row['name'])}$", "$options": "i"}, "deleted": {"$ne": True}}, {"_id": 0})
         if existing:
             upd = {"stock_qty": row["stock"], "in_stock": row["stock"] > 0}
+            if row.get("barcode"):
+                upd["barcode"] = row["barcode"]
+            if row.get("vat") is not None:
+                upd["vat_rate"] = row["vat"]
             if row["price"]:
                 upd["price"] = row["price"]
             if cat_id:
@@ -650,6 +721,8 @@ async def import_row(job_id: str, row: dict, gen_images: bool, categories: list[
                 "price": round(float(price), 2), "category_id": cat_id, "image_path": image_path,
                 "in_stock": row["stock"] > 0, "stock_qty": row["stock"], "deleted": False, "created_at": now_iso(),
                 "price_estimated": not row["price"],
+                "barcode": row.get("barcode"),
+                "vat_rate": row["vat"] if row.get("vat") is not None else (20 if re.search(r"alkol|sigara|tütün|puro|içki", _tr_lower(next((c["name"] for c in categories if c["id"] == cat_id), ""))) else 1),
             })
             result["action"] = "eklendi" + (" (fiyat tahmini)" if not row["price"] else "") + ("" if image_path or not gen_images else " (fotoğraf bulunamadı)")
     except Exception as e:
@@ -817,6 +890,7 @@ def order_email_html(o: dict) -> str:
         f'<strong>Adres:</strong> {escape(o["address"])}<br><strong>Ödeme:</strong> {PAYMENT_LABELS[o["payment_method"]]}</p>'
         f'{note}<table role="presentation" width="100%" style="border-collapse:collapse">{rows}'
         f'<tr><td style="padding:6px 0">Teslimat</td><td style="text-align:right">{fmt_tl(o["delivery_fee"])}</td></tr>'
+        f'<tr><td style="padding:6px 0;color:#78716C">Dahil KDV</td><td style="text-align:right;color:#78716C">{fmt_tl(o.get("vat_total", 0))}</td></tr>'
         f'<tr><td style="padding:8px 0"><strong>Toplam</strong></td><td style="text-align:right"><strong>{fmt_tl(o["total"])}</strong></td></tr></table>'
         f'<p style="font-size:12px;color:#888;margin-top:24px">Bu bildirim {escape(EMAIL_FROM_NAME)} sipariş sistemi tarafından gönderildi.</p>'
         "</td></tr></table>"
@@ -917,8 +991,12 @@ async def create_order(body: OrderIn):
             raise HTTPException(400, f"{p['name']} şu an stokta yok")
         if p.get("stock_qty") is not None and qty > p["stock_qty"]:
             raise HTTPException(400, f"{p['name']} için stokta sadece {p['stock_qty']} adet var")
-        items.append({"product_id": p["id"], "name": p["name"], "price": p["price"], "qty": qty, "line_total": round(p["price"] * qty, 2)})
+        items.append({
+            "product_id": p["id"], "name": p["name"], "price": p["price"], "qty": qty, "line_total": round(p["price"] * qty, 2),
+            "barcode": p.get("barcode"), "vat_rate": p.get("vat_rate", 20), "packed": 0,
+        })
     subtotal = round(sum(i["line_total"] for i in items), 2)
+    vat_total = round(sum(i["line_total"] * i["vat_rate"] / (100 + i["vat_rate"]) for i in items), 2)
     if subtotal < settings["min_order"]:
         raise HTTPException(400, f"Minimum sipariş tutarı {fmt_tl(settings['min_order'])}")
     reserved, sold_out = [], []
@@ -942,6 +1020,7 @@ async def create_order(body: OrderIn):
         "order_no": await next_order_no(),
         "items": items,
         "subtotal": subtotal,
+        "vat_total": vat_total,
         "delivery_fee": fee,
         "total": round(subtotal + fee, 2),
         "customer_name": body.customer_name.strip(),
@@ -1104,6 +1183,44 @@ async def admin_order(oid: str, admin=Depends(current_admin)):
 
 class StatusBody(BaseModel):
     status: Literal["new", "preparing", "on_the_way", "delivered", "cancelled"]
+
+
+class ScanBody(BaseModel):
+    code: Optional[str] = Field(default=None, max_length=64)
+    product_id: Optional[str] = None
+    delta: int = Field(default=1, ge=-1, le=1)
+
+
+@api.post("/admin/orders/{oid}/scan")
+async def scan_order_item(oid: str, body: ScanBody, admin=Depends(current_admin)):
+    o = await db.orders.find_one({"id": oid}, {"_id": 0})
+    if not o:
+        raise HTTPException(404, "Sipariş bulunamadı")
+    code = clean_barcode(body.code)
+    idx = None
+    for n, it in enumerate(o["items"]):
+        bc = it.get("barcode")
+        if not bc and code:  # product may have got its barcode after the order was placed
+            p = await db.products.find_one({"id": it["product_id"]}, {"_id": 0, "barcode": 1})
+            bc = (p or {}).get("barcode")
+        if (body.product_id and it["product_id"] == body.product_id) or (code and bc == code):
+            idx = n
+            break
+    if idx is None:
+        name = None
+        if code:
+            p = await db.products.find_one({"barcode": code, "deleted": {"$ne": True}}, {"_id": 0, "name": 1})
+            name = (p or {}).get("name")
+        raise HTTPException(404, f"{name} bu siparişte yok" if name else "Bu barkod siparişte yok")
+    it = o["items"][idx]
+    packed = int(it.get("packed", 0))
+    if body.delta > 0 and packed >= it["qty"]:
+        raise HTTPException(400, f"{it['name']} zaten tamamen paketlendi ({it['qty']}/{it['qty']})")
+    new_val = max(0, min(it["qty"], packed + body.delta))
+    o = await db.orders.find_one_and_update(
+        {"id": oid}, {"$set": {f"items.{idx}.packed": new_val, "updated_at": now_iso()}}, projection={"_id": 0, "stock_reserved": 0}, return_document=ReturnDocument.AFTER
+    )
+    return {"order": o, "item_name": it["name"], "packed": new_val, "qty": it["qty"], "complete": all(int(i.get("packed", 0)) >= i["qty"] for i in o["items"])}
 
 
 @api.patch("/admin/orders/{oid}/status")

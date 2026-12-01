@@ -7,6 +7,7 @@ import { ActivityIndicator, FlatList, Pressable, RefreshControl, Switch, Text, T
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api, Category, fileUrl, Product, tl } from "@/src/api";
+import { BarcodeScanner } from "@/src/components/barcode-scanner";
 import { useToast } from "@/src/components/toast";
 import { Button, Chips, EmptyState, haptic } from "@/src/components/ui";
 import { usesNativeTabs } from "@/src/navigation";
@@ -32,9 +33,55 @@ export default function Products() {
   );
   const list = useMemo(() => {
     const s = search.trim().toLocaleLowerCase("tr");
-    return (products.data ?? []).filter((p) => (cat === "all" || p.category_id === cat) && (!s || p.name.toLocaleLowerCase("tr").includes(s)));
+    return (products.data ?? []).filter((p) => (cat === "all" || p.category_id === cat) && (!s || p.name.toLocaleLowerCase("tr").includes(s) || (p.barcode ?? "").includes(s)));
   }, [products.data, cat, search]);
   const catName = (id: string) => categories.data?.find((c) => c.id === id)?.name ?? "";
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
+  const selecting = selected.size > 0;
+
+  const toggleSel = (pid: string) => {
+    setConfirmDel(false);
+    setSelected((old) => {
+      const n = new Set(old);
+      if (n.has(pid)) n.delete(pid);
+      else n.add(pid);
+      return n;
+    });
+  };
+  const clearSel = () => { setSelected(new Set()); setConfirmDel(false); };
+
+  const bulkDelete = async () => {
+    setDeleting(true);
+    try {
+      const r = await api<{ deleted: number }>("/admin/products/bulk-delete", { method: "POST", body: { ids: [...selected] } });
+      await qc.invalidateQueries({ queryKey: ["products"] });
+      haptic("success");
+      toast(`${r.deleted} ürün silindi`);
+      clearSel();
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const onScan = async (code: string) => {
+    try {
+      const p = await api<Product>(`/admin/products/by-barcode/${encodeURIComponent(code)}`);
+      haptic("success");
+      router.push(`/product/${p.id}`);
+    } catch (e: any) {
+      if (e.message !== "Bu barkodla ürün bulunamadı") {
+        toast(e.message, "error");
+        return;
+      }
+      toast("Yeni barkod: ürün olarak ekleyebilirsiniz", "info");
+      router.push(`/product/new?barcode=${encodeURIComponent(code)}`);
+    }
+  };
 
   const toggleStock = async (p: Product, v: boolean) => {
     haptic("light");
@@ -66,7 +113,10 @@ export default function Products() {
         </View>
         <View style={styles.search}>
           <Ionicons name="search" size={18} color={colors.muted} />
-          <TextInput testID="product-search-input" value={search} onChangeText={setSearch} placeholder="Ürün ara" placeholderTextColor={colors.muted} style={styles.searchInput} />
+          <TextInput testID="product-search-input" value={search} onChangeText={setSearch} placeholder="Ürün adı veya barkod ara" placeholderTextColor={colors.muted} style={styles.searchInput} />
+          <Pressable onPress={() => setScanOpen(true)} style={styles.scanIcon} testID="products-scan-barcode-button">
+            <Ionicons name="barcode-outline" size={24} color={colors.brandPrimary} />
+          </Pressable>
         </View>
       </View>
       <Chips items={chipItems} value={cat} onChange={setCat} testIDPrefix="product-filter" />
@@ -81,9 +131,20 @@ export default function Products() {
           contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottomChrome + 96, gap: 8 }}
           refreshControl={<RefreshControl refreshing={products.isRefetching} onRefresh={() => products.refetch()} tintColor={colors.brandPrimary} />}
           ListEmptyComponent={<EmptyState icon="cube-outline" title="Ürün bulunamadı." action={<Button title="Ürün Ekle" onPress={() => router.push("/product/new")} testID="empty-add-product-button" />} />}
-          renderItem={({ item }) => (
-            <View style={styles.row}>
-              <Pressable testID={`product-row-${item.id}`} onPress={() => router.push(`/product/${item.id}`)} style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.7 }]}>
+          renderItem={({ item }) => {
+            const sel = selected.has(item.id);
+            return (
+            <View style={[styles.row, sel && styles.rowSelected]}>
+              <Pressable
+                testID={`product-row-${item.id}`}
+                onPress={() => (selecting ? toggleSel(item.id) : router.push(`/product/${item.id}`))}
+                onLongPress={() => { haptic("medium"); toggleSel(item.id); }}
+                delayLongPress={350}
+                style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.7 }]}
+              >
+              {selecting && (
+                <Ionicons name={sel ? "checkmark-circle" : "ellipse-outline"} size={24} color={sel ? colors.error : colors.muted} testID={`product-select-${item.id}`} />
+              )}
               <View style={styles.thumb}>
                 {item.image_url ? (
                   <Image source={{ uri: fileUrl(item.image_url)! }} style={styles.thumbImg} contentFit="contain" transition={150} />
@@ -111,12 +172,34 @@ export default function Products() {
                 <Text style={[styles.stock, !item.in_stock && { color: colors.error }]}>{item.in_stock ? "Stokta" : "Tükendi"}</Text>
               </View>
             </View>
-          )}
+            );
+          }}
         />
       )}
+      {selecting ? (
+        <View style={[styles.selBar, { bottom: bottomChrome + 16 }]} testID="selection-bar">
+          {confirmDel ? (
+            <>
+              <Text style={styles.selText}>{selected.size} ürün silinsin mi?</Text>
+              <Button title="Vazgeç" variant="secondary" onPress={() => setConfirmDel(false)} testID="bulk-delete-cancel" />
+              <Button title="Evet, Sil" variant="danger" onPress={bulkDelete} loading={deleting} testID="bulk-delete-confirm" />
+            </>
+          ) : (
+            <>
+              <Pressable onPress={clearSel} style={styles.selClose} testID="selection-cancel-button">
+                <Ionicons name="close" size={22} color={colors.onSurface} />
+              </Pressable>
+              <Text style={styles.selText}>{selected.size} seçildi</Text>
+              <Button title="Sil" icon="trash-outline" variant="danger" onPress={() => setConfirmDel(true)} testID="bulk-delete-button" />
+            </>
+          )}
+        </View>
+      ) : (
       <Pressable testID="add-product-fab" onPress={() => router.push("/product/new")} style={({ pressed }) => [styles.fab, { bottom: bottomChrome + 16 }, pressed && { transform: [{ scale: 0.94 }] }]}>
         <Ionicons name="add" size={28} color={colors.onBrandPrimary} />
       </Pressable>
+      )}
+      <BarcodeScanner visible={scanOpen} onClose={() => setScanOpen(false)} onScanned={onScan} title="Ürün Ara: Barkod Okut" />
     </View>
   );
 }
@@ -132,6 +215,11 @@ const useStyles = makeStyles((c) => ({
   searchInput: { flex: 1, fontSize: 16, color: c.onSurface, height: 44 },
   row: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: c.surface, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: c.border },
   rowMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: 12 },
+  rowSelected: { borderColor: c.error, backgroundColor: c.surfaceSecondary },
+  scanIcon: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  selBar: { position: "absolute", left: 16, right: 16, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: c.surface, borderRadius: 16, padding: 8, borderWidth: 1, borderColor: c.border, shadowColor: c.surfaceInverse, shadowOpacity: 0.15, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 6 },
+  selText: { flex: 1, fontSize: 15, fontWeight: "700", color: c.onSurface, paddingLeft: 4 },
+  selClose: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   thumb: { width: 56, height: 56, borderRadius: 10, backgroundColor: c.brandTertiary, alignItems: "center", justifyContent: "center", overflow: "hidden" },
   thumbImg: { width: 56, height: 56 },
   thumbPh: { fontSize: 22, fontWeight: "800", color: c.brandPrimary },

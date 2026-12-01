@@ -65,13 +65,16 @@ export type Product = {
   image_url: string | null;
   in_stock: boolean;
   stock_qty: number | null;
+  barcode: string | null;
+  vat_rate: number;
 };
 export type OrderStatus = "new" | "preparing" | "on_the_way" | "delivered" | "cancelled";
 export type Order = {
   id: string;
   order_no: number;
-  items: { product_id: string; name: string; price: number; qty: number; line_total: number }[];
+  items: { product_id: string; name: string; price: number; qty: number; line_total: number; barcode?: string | null; vat_rate?: number; packed?: number }[];
   subtotal: number;
+  vat_total?: number;
   delivery_fee: number;
   total: number;
   customer_name: string;
