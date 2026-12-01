@@ -100,6 +100,31 @@
   .ok-icon { width:72px; height:72px; border-radius:999px; background:var(--brand-3); color:var(--brand); display:flex; align-items:center; justify-content:center; margin:0 auto 16px; font-size:36px; font-weight:800; }
   .toast { position:fixed; left:50%; top:calc(16px + env(safe-area-inset-top)); transform:translateX(-50%); background:#1C1917; color:#fff; padding:10px 16px; border-radius:999px; font-weight:600; z-index:60; display:none; font-size:13px; white-space:nowrap; }
   .toast.show { display:block; animation:fadeDown .2s; }
+  .track-btn { display:flex; align-items:center; gap:4px; height:36px; padding:0 10px; border-radius:999px; background:var(--surface-2); color:var(--on-surface-2); font-weight:700; font-size:12px; flex-shrink:0; border:1px solid var(--border); }
+  .sugg { margin:16px -16px 0; padding:12px 16px; background:var(--brand-3); }
+  .sugg-title { font-weight:800; font-size:14px; color:var(--brand); margin-bottom:8px; }
+  .sugg-row { display:flex; gap:8px; overflow-x:auto; scrollbar-width:none; }
+  .sugg-row::-webkit-scrollbar { display:none; }
+  .sugg-card { flex-shrink:0; width:132px; background:var(--surface); border-radius:var(--r-md); padding:8px; display:flex; flex-direction:column; gap:4px; border:1px solid var(--border); }
+  .sugg-img { height:72px; border-radius:var(--r-sm); background:var(--brand-3); display:flex; align-items:center; justify-content:center; overflow:hidden; font-weight:800; color:var(--brand); font-size:22px; }
+  .sugg-img img { width:100%; height:100%; object-fit:cover; }
+  .sugg-name { font-size:12px; font-weight:600; line-height:1.25; height:30px; overflow:hidden; }
+  .sugg-foot { display:flex; align-items:center; justify-content:space-between; }
+  .sugg-foot .add { width:32px; height:32px; font-size:20px; }
+  .timeline { margin:16px 0 8px; }
+  .step { display:flex; gap:12px; align-items:flex-start; position:relative; padding-bottom:20px; }
+  .step:last-child { padding-bottom:0; }
+  .step::before { content:''; position:absolute; left:13px; top:28px; bottom:0; width:2px; background:var(--border-strong); }
+  .step:last-child::before { display:none; }
+  .step.done::before { background:var(--brand); }
+  .dot { width:28px; height:28px; border-radius:999px; border:2px solid var(--border-strong); background:var(--surface); display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:800; color:#fff; flex-shrink:0; z-index:1; }
+  .step.done .dot { background:var(--brand); border-color:var(--brand); }
+  .step.current .dot { box-shadow:0 0 0 5px rgba(63,98,18,.18); animation:pulse 1.6s infinite; }
+  .step .lbl { font-weight:700; padding-top:4px; }
+  .step .desc { font-size:12px; color:var(--muted); }
+  .step:not(.done) .lbl { color:var(--muted); }
+  .cancel-box { background:#FEE2E2; color:var(--error); border-radius:var(--r-md); padding:12px; font-weight:700; margin-top:12px; }
+  @keyframes pulse { 50% { box-shadow:0 0 0 9px rgba(63,98,18,.05); } }
   @keyframes fadeUp { from { opacity:0; transform:translateY(8px);} to { opacity:1; transform:none; } }
   @keyframes fadeDown { from { opacity:0; transform:translate(-50%,-8px);} to { opacity:1; transform:translate(-50%,0);} }
   @keyframes slideUp { from { transform:translateY(100%);} to { transform:none; } }
@@ -117,6 +142,10 @@
         <div class="brand-sub">Tuzla Marina • Kapıya teslim</div>
       </div>
       <div class="status-pill" id="statusPill" data-testid="shop-status">Açık</div>
+      <button class="track-btn" id="trackBtn" data-testid="track-order-button" aria-label="Siparişim nerede">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg>
+        <span>Siparişim</span>
+      </button>
     </div>
     <div class="search">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#78716C" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -232,7 +261,7 @@ function renderGrid() {
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const id = b.dataset.id; const p = products.find((x) => x.id === id); if (!p) return;
-  if (b.dataset.act === 'inc') { cart[id] = Math.min(99, (cart[id] || 0) + 1); vibrate(15); if (cart[id] === 1) toast(p.name + ' sepete eklendi'); }
+  if (b.dataset.act === 'inc') { cart[id] = Math.min(99, (cart[id] || 0) + 1); vibrate(15); if (cart[id] === 1) toast(isTrigger(p) && !cartHasSnack() ? 'Sepete eklendi • Yanına cips & kuruyemiş? 🥜' : p.name + ' sepete eklendi'); }
   if (b.dataset.act === 'dec') { cart[id] = (cart[id] || 0) - 1; if (cart[id] <= 0) delete cart[id]; vibrate(8); }
   saveCart();
   const ctl = $('ctl-' + id); if (ctl) ctl.innerHTML = stepperOrAdd(p);
@@ -253,7 +282,7 @@ function renderCartBar() {
 }
 
 function openSheet(mode) { $('sheet').dataset.mode = mode; $('sheet').classList.add('show'); $('sheetBg').classList.add('show'); document.body.style.overflow = 'hidden'; }
-function closeSheet() { $('sheet').classList.remove('show'); $('sheetBg').classList.remove('show'); document.body.style.overflow = ''; }
+function closeSheet() { stopTrackTimer(); $('sheet').classList.remove('show'); $('sheetBg').classList.remove('show'); document.body.style.overflow = ''; }
 $('closeSheet').onclick = closeSheet; $('sheetBg').onclick = closeSheet;
 $('cartbar').onclick = () => { renderCartSheet(); openSheet('cart'); };
 
@@ -266,6 +295,7 @@ function renderCartSheet() {
   $('sheetBody').innerHTML = `
     ${lines.map((l) => `<div class="line"><div class="n">${esc(l.p.name)}<div class="p">${tl(l.p.price)} × ${l.qty} = ${tl(l.p.price * l.qty)}</div></div>
       <div class="stepper"><button data-act="dec" data-id="${l.p.id}" data-testid="cart-dec-${l.p.id}">−</button><span>${l.qty}</span><button data-act="inc" data-id="${l.p.id}" data-testid="cart-inc-${l.p.id}">+</button></div></div>`).join('')}
+    ${suggestionsHtml()}
     <label for="f-name">Ad Soyad</label><input class="field" id="f-name" data-testid="checkout-name-input" value="${esc(form.name || '')}" placeholder="Adınız ve soyadınız" autocomplete="name">
     <div class="err-text" id="e-name">Lütfen adınızı girin</div>
     <label for="f-phone">Telefon</label><input class="field" id="f-phone" data-testid="checkout-phone-input" type="tel" inputmode="tel" value="${esc(form.phone || '')}" placeholder="05xx xxx xx xx" autocomplete="tel">
@@ -302,6 +332,7 @@ async function submitOrder() {
     const data = await r.json();
     if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Sipariş gönderilemedi');
     cart = {}; saveCart(); form.note = ''; localStorage.setItem('tm_form', JSON.stringify(form));
+    localStorage.setItem('tm_last_order', JSON.stringify({ id: data.id, order_no: data.order_no }));
     vibrate([20, 40, 20]); renderGrid(); renderCartBar(); showSuccess(data);
   } catch (e) {
     $('warn').textContent = e.message || 'Bir hata oluştu, tekrar deneyin.'; $('warn').style.display = 'block';
@@ -315,12 +346,92 @@ function showSuccess(o) {
   $('sheetBody').innerHTML = `<div class="ok-wrap" data-testid="order-success"><div class="ok-icon">✓</div><h2 style="margin:0 0 8px">Teşekkürler!</h2>
     <p style="color:var(--muted);margin:0 0 4px">Sipariş numaranız</p><div style="font-size:28px;font-weight:800;color:var(--brand)" data-testid="order-number">#${o.order_no}</div>
     <p style="color:var(--on-surface-2)">Toplam: <b>${tl(o.total)}</b><br>Siparişiniz hazırlanmak üzere dükkana iletildi.</p>${wa}</div>`;
-  $('sheetFoot').innerHTML = '<button class="cta" id="doneBtn" data-testid="order-done-button">Alışverişe Devam Et</button>';
+  $('sheetFoot').innerHTML = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><button class="cta" style="background:var(--brand-3);color:var(--brand)" id="trackNowBtn" data-testid="success-track-button">Siparişi Takip Et</button><button class="cta" id="doneBtn" data-testid="order-done-button">Alışverişe Devam</button></div>';
   $('doneBtn').onclick = closeSheet;
+  $('trackNowBtn').onclick = () => openTrackById(o.id);
 }
+
+// ---------- Birlikte Al önerileri ----------
+const TRIGGER_RE = /alkol|bira|rakı|şarap|viski|votka|sigara|puro|tütün/i;
+const SNACK_RE = /cips|kuruyemiş|atıştırmalık|çerez|içecek/i;
+const catOf = (p) => ((categories.find((c) => c.id === p.category_id) || {}).name || '').toLocaleLowerCase('tr-TR');
+const isTrigger = (p) => TRIGGER_RE.test(catOf(p)) || /bira|rakı|efes|tuborg/i.test(p.name);
+const isSnack = (p) => SNACK_RE.test(catOf(p));
+const cartHasSnack = () => cartLines().some((l) => isSnack(l.p));
+function suggestionsHtml() {
+  const lines = cartLines();
+  if (!lines.some((l) => isTrigger(l.p))) return '';
+  const order = (p) => (/cips/i.test(catOf(p)) ? 0 : /kuruyemiş|çerez/i.test(catOf(p)) ? 1 : 2);
+  const list = products.filter((p) => isSnack(p) && p.in_stock && !cart[p.id]).sort((a, b) => order(a) - order(b) || a.price - b.price).slice(0, 8);
+  if (!list.length) return '';
+  return `<div class="sugg" data-testid="bundle-suggestions"><div class="sugg-title">🍻 Yanına iyi gider</div><div class="sugg-row">${list.map((p) => `
+    <div class="sugg-card" data-testid="suggestion-${p.id}"><div class="sugg-img">${p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : esc(p.name.slice(0, 1))}</div>
+    <div class="sugg-name">${esc(p.name)}</div><div class="sugg-foot"><b style="color:var(--brand)">${tl(p.price)}</b><button class="add" data-act="inc" data-id="${p.id}" data-testid="suggestion-add-${p.id}">+</button></div></div>`).join('')}</div></div>`;
+}
+
+// ---------- Sipariş takibi ----------
+const STEPS = [
+  { k: 'new', l: 'Sipariş Alındı', d: 'Siparişin dükkana ulaştı' },
+  { k: 'preparing', l: 'Hazırlanıyor', d: 'Ürünlerin paketleniyor' },
+  { k: 'on_the_way', l: 'Yolda', d: 'Kuryemiz sana doğru geliyor' },
+  { k: 'delivered', l: 'Teslim Edildi', d: 'Afiyet olsun!' },
+];
+let trackTimer = null;
+function stopTrackTimer() { if (trackTimer) clearInterval(trackTimer); trackTimer = null; }
+function renderTrackForm(msg) {
+  stopTrackTimer();
+  $('sheet').dataset.mode = 'track'; $('sheetTitle').textContent = 'Siparişim Nerede?';
+  const last = JSON.parse(localStorage.getItem('tm_last_order') || 'null');
+  $('sheetBody').innerHTML = `
+    ${last ? `<button class="cta" style="background:var(--brand-3);color:var(--brand);margin-bottom:8px" id="lastOrderBtn" data-testid="track-last-order-button">Son siparişim #${last.order_no}</button>` : ''}
+    <label for="t-no">Sipariş Numarası</label><input class="field" id="t-no" data-testid="track-order-no-input" inputmode="numeric" placeholder="Örn: 1005">
+    <label for="t-phone">Telefon Numarası</label><input class="field" id="t-phone" data-testid="track-phone-input" type="tel" inputmode="tel" placeholder="Siparişte verdiğin numara" value="${esc(form.phone || '')}">
+    <div class="warn" id="trackWarn" data-testid="track-error" style="${msg ? 'display:block' : ''}">${esc(msg || '')}</div>`;
+  $('sheetFoot').innerHTML = '<button class="cta" id="trackSubmit" data-testid="track-submit-button">Sorgula</button>';
+  if (last) $('lastOrderBtn').onclick = () => openTrackById(last.id);
+  $('trackSubmit').onclick = async () => {
+    const no = $('t-no').value.replace(/\D/g, ''), ph = $('t-phone').value.replace(/\D/g, '');
+    if (!no || ph.length < 4) { $('trackWarn').textContent = 'Sipariş numarası ve telefonunu gir'; $('trackWarn').style.display = 'block'; return; }
+    $('trackSubmit').disabled = true; $('trackSubmit').textContent = 'Sorgulanıyor...';
+    try {
+      const r = await fetch(`${API}/orders/track?order_no=${no}&phone=${ph}`); const d = await r.json();
+      if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Sipariş bulunamadı');
+      showTrack(d);
+    } catch (e) { renderTrackForm(e.message); $('t-no').value = no; }
+  };
+}
+async function openTrackById(id) {
+  try { const r = await fetch(`${API}/orders/${id}/status`); if (!r.ok) throw new Error(); showTrack(await r.json()); openSheet('track'); }
+  catch (e) { localStorage.removeItem('tm_last_order'); renderTrackForm('Sipariş bulunamadı'); openSheet('track'); }
+}
+function showTrack(o) {
+  $('sheet').dataset.mode = 'track'; $('sheetTitle').textContent = 'Sipariş #' + o.order_no;
+  const idx = STEPS.findIndex((s) => s.k === o.status);
+  const cancelled = o.status === 'cancelled';
+  const t = (iso) => iso ? new Date(iso).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '';
+  $('sheetBody').innerHTML = `<div data-testid="track-result" data-status="${esc(o.status)}">
+    ${cancelled ? '<div class="cancel-box" data-testid="track-cancelled">Bu sipariş iptal edildi. Bilgi için bize WhatsApp\'tan yazabilirsin.</div>' : `
+    <div class="timeline">${STEPS.map((s, i) => `<div class="step ${i <= idx ? 'done' : ''} ${i === idx ? 'current' : ''}" data-testid="track-step-${s.k}">
+      <div class="dot">${i <= idx ? '✓' : ''}</div><div><div class="lbl">${s.l}</div><div class="desc">${i === 0 ? 'Saat ' + t(o.created_at) : s.d}</div></div></div>`).join('')}</div>`}
+    <div class="summary">${(o.items || []).map((i) => `<div><span>${i.qty}× ${esc(i.name)}</span><span>${tl(i.line_total)}</span></div>`).join('')}
+      <div class="tot"><span>Toplam</span><span>${tl(o.total)}</span></div><div><span>Ödeme</span><span>${o.payment_method === 'card' ? 'Kapıda Kart' : 'Kapıda Nakit'}</span></div></div>
+    <p style="font-size:12px;color:var(--muted);text-align:center">Durum otomatik olarak güncellenir.</p></div>`;
+  $('sheetFoot').innerHTML = '<button class="cta" id="trackOther" style="background:var(--surface-2);color:var(--on-surface-2)" data-testid="track-other-button">Başka Sipariş Sorgula</button>';
+  $('trackOther').onclick = () => renderTrackForm();
+  stopTrackTimer();
+  if (!cancelled && o.status !== 'delivered' && o.id) {
+    trackTimer = setInterval(async () => {
+      if (!$('sheet').classList.contains('show') || $('sheet').dataset.mode !== 'track') return stopTrackTimer();
+      try { const r = await fetch(`${API}/orders/${o.id}/status`); if (r.ok) { const n = await r.json(); if (n.status !== o.status) { vibrate(30); showTrack(n); } } } catch (e) {}
+    }, 15000);
+  }
+}
+$('trackBtn').onclick = () => { renderTrackForm(); openSheet('track'); };
 
 $('search').addEventListener('input', (e) => { query = e.target.value; renderGrid(); });
 load();
+const _q = new URLSearchParams(location.search);
+if (_q.get('siparis')) openTrackById(_q.get('siparis'));
 setInterval(() => { fetch(API + '/settings').then((r) => r.json()).then((s) => { const changed = s.is_open !== settings.is_open; settings = s; renderHeader(); if (changed) renderGrid(); }).catch(() => {}); }, 60000);
 </script>
 </body>

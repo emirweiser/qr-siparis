@@ -18,6 +18,12 @@ E-posta+şifre admin girişi; bildirim e-postası admin panelden değişir (vars
 - Email + push on new order (push needs native build)
 - Today stats use Europe/Istanbul timezone
 
+## Implemented (2026-12-01, iteration 2)
+- Order tracking on storefront (order no + last 4 phone digits, ?siparis= link, last-order quick button, live timeline refresh)
+- 'Birlikte Al' bundle suggestions in cart (alcohol/tobacco -> cips, kuruyemiş, içecek)
+- Daily report email 23:45 Europe/Istanbul (count, revenue, cash/card, avg basket, top 5) with retry lock; manual send button + toggle in admin Settings
+- WhatsApp numbers normalized to 90 country code
+
 ## Backlog
 - P1: rate limiting on public order + login; category delete confirmation; clear stale storefront toast/inline errors
 - P1: update category existence check on product edit; 404 for missing deletes; stock patch ignoring deleted

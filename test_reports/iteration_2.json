@@ -1,0 +1,46 @@
+{
+  "summary": "Iteration 2 (new features). Backend: 9/9 pytest pass (tests/test_tracking_report.py, -n 0): /orders/track matches last 4 digits (accepts '2233', full number, '+90 ...'), 404 on wrong phone or order no, 422 validation, no PII; /orders/{id}/status returns items/total/status/payment_method/created_at with no PII, 404 for unknown id; daily_report setting persists; /admin/report/send needs auth (401) and returns count/cancelled/revenue/cash/card/avg/top. We checked these numbers against today's orders: cancelled orders are left out, top is sorted by qty and has at most 5 rows, sent=true. Storefront (375x667): the Siparişim button opens the tracking sheet. Validation, the wrong-phone error, success-track-button, Son siparişim (track-last-order-button), lookup by number plus last 4 digits, ?siparis={id} and the bogus-id error all work. The timeline refreshes by itself (new->on_the_way and the cancelled box appear within 15s of an admin PATCH). Bundle: adding Efes shows the toast 'Sepete eklendi • Yanına cips & kuruyemiş?'. The cart shows bundle-suggestions, suggestion-add removes the item from the row and adds it to the cart, and a snack-only cart shows no suggestions. BUG: İçecek products (Coca-Cola, Soda) are never suggested because JS /i regex does not match Turkish capital İ. Admin Settings: daily-report-switch auto-saves (server false->true checked) and shows the 'Ayarlar kaydedildi' toast. The send-report-now-button reaches the backend, but the 2 UI clicks returned 502 because the email provider rate-limited us (429). I could not see the success toast in the UI, and the error toast text was not captured. No deprecated Expo packages found.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "daily_report_loop (server.py:660-674)", "issue": "The loop writes the reports/{date} claim BEFORE sending. If send_email fails (seen 429 'email rate limit exceeded' today), sent=false is saved and the report is never retried that night, so the owner silently gets no report. Retry while sent is false (e.g. claim only on success, or re-attempt docs with sent:false until 23:59)."},
+      {"endpoint": "POST /api/admin/report/send", "issue": "Returns HTTP 502 on email failure. The k8s ingress/proxy may rewrite 5xx bodies, so the app likely shows the generic 'Bir hata oluştu' instead of 'Rapor e-postası gönderilemedi'. Prefer a 4xx (e.g. 424/409) or 200 {sent:false, error}."},
+      {"endpoint": "GET /api/orders/track", "issue": "No rate limit. order_no is sequential and only the last 4 phone digits are checked (10k combos), so it can be brute-forced. The leak is low (no PII returned), but consider basic throttling."},
+      {"endpoint": "email provider", "issue": "A burst of ~7 order notification emails within a few seconds triggered 429 rate limiting for several minutes. New-order emails and the report have no retry/backoff."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Storefront bundle suggestions", "issue": "SNACK_RE /cips|kuruyemiş|atıştırmalık|çerez|içecek/i does not match category 'İçecek' (JS: /içecek/i.test('İçecek') === false, even with the u flag). Drinks are never suggested; only Cips + Kuruyemiş appear. Fix: normalise with catOf(p).toLocaleLowerCase('tr-TR') before testing, or add 'İçecek' explicitly. The same applies to the order() helper. Reference: /app/backend/storefront.html:356-365", "testID": "bundle-suggestions", "priority": "MEDIUM"},
+      {"component": "Track form", "issue": "After a failed lookup, renderTrackForm(e.message) re-renders and clears the typed phone (only the order no is restored), so the user must retype it. Reference: storefront.html:400", "testID": "track-phone-input", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Settings > Bugünün Raporunu Şimdi Gönder", "issue": "The success toast could not be checked in the UI: both clicks returned 502 (email provider 429). The backend success path was verified via pytest (200, sent=true).", "affected_testIDs": ["send-report-now-button", "app-toast"]}
+    ],
+    "design_issues": [
+      {"screen": "Storefront", "issues": ["Header track-order-button is 97x36 (under the 44pt min height)", "suggestion-add-* buttons are 32x32 (under 44pt)", "Track timeline summary shows items and Toplam, but there is no Teslimat (delivery fee) row, so the total (1.350₺) does not visibly add up to the items (1.250₺). delivery_fee is already returned by the API."]},
+      {"screen": "Settings", "issues": ["If the daily-report-switch save fails (e.g. an invalid email was typed in the same form), the switch stays flipped locally; there is no revert on error. The auto-save also sends any other unsaved field edits."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_tracking_report.py", "/app/test_reports/pytest/pytest_iter2.xml"],
+  "action_items": [
+    "Fix the Turkish-İ regex so İçecek products appear in 'Yanına iyi gider' (storefront.html:356-365)",
+    "Make daily_report_loop retry when sending fails (do not permanently claim the date when sent=false)",
+    "Return a non-5xx status (or 200 with sent:false) from /admin/report/send on email failure so the app shows a meaningful error",
+    "Optional: keep the phone value after a failed track lookup; add a Teslimat row to the track summary; make the track button and suggestion add buttons at least 44pt",
+    "Optional: TRIGGER_RE also fires for sigara/puro/tütün (the spec said beer/alcohol); confirm this is intended",
+    "Note: the live settings have whatsapp '05327196108' (no country code) while the UI hint asks for 905...; wa.me links with a leading 0 will not work. Consider normalising 0xxx to 90xxx on the server"
+  ],
+  "critical_code_review_comments": [
+    "server.py is 781 lines (over 700); split it into routers (orders/report/settings/storefront)",
+    "TRIGGER_RE/SNACK_RE rely on case-insensitive regex over Turkish text; use toLocaleLowerCase('tr-TR')"
+  ],
+  "updated_files": ["/app/backend/tests/test_tracking_report.py"],
+  "success_rate": {"backend": "100% (9/9)", "frontend": "~90% (all tracking flows pass; İçecek suggestions missing; report success toast not verifiable due to provider 429)"},
+  "seed_data_creation": "Created test orders #1008-#1013 (TEST_Track) and #1015 (TEST_UI Track); all marked cancelled by id. Settings: daily_report toggled and restored to true, is_open true, notification_email unchanged. NOTE: min_order=500, delivery_fee=100 and whatsapp=05327196108 were set by someone else during this run (a real customer 'Emirhan özbek' was placing orders #1014/#1016 at the same time). I did NOT reset them to 0/0/'' to avoid overwriting the user's real config. 3 report-send calls were made (1 sent OK, 2 rate-limited).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: set -a; source /app/frontend/.env; pytest backend/tests/test_tracking_report.py -n 0. Env var is EXPO_PUBLIC_BACKEND_URL. Use normal (non-force) clicks on storefront add-* buttons: force clicks on off-screen cards silently missed. In the admin web app, do not use page.goto after login (the in-memory token is lost); navigate with tab-* testIDs. The toast testID is app-toast and it disappears after 2.2s. The email provider rate-limits after bursts (429), so space out order/report emails. Real users are placing orders: never bulk-cancel.",
+  "rca_of_issue": "Missing drinks in suggestions: JavaScript case-insensitive regex uses simple case folding, and U+0130 'İ' does not fold to 'i', so /içecek/i fails on 'İçecek'. Report UI 502: Emergent email API returned 429 rate_limited after a burst of order notification emails; send_email returns None, then the endpoint raises 502."
+}

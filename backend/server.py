@@ -23,6 +23,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.cors import CORSMiddleware
 
@@ -65,8 +66,10 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("category_id", ASCENDING)], name="category_id"),
         IndexModel([("deleted", ASCENDING), ("name", ASCENDING)], name="deleted_name"),
     ],
+    "reports": [IndexModel([("date", ASCENDING)], name="date", unique=True)],
     "orders": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("order_no", ASCENDING)], name="order_no"),
         IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
         IndexModel([("created_at", DESCENDING)], name="created_desc"),
     ],
@@ -163,6 +166,7 @@ DEFAULT_SETTINGS = {
     "whatsapp": "",
     "is_open": True,
     "announcement": "Tuzla Marina içine kapına teslim",
+    "daily_report": True,
 }
 
 
@@ -174,11 +178,19 @@ class SettingsBody(BaseModel):
     whatsapp: str = Field(default="", max_length=20)
     is_open: bool = True
     announcement: str = Field(default="", max_length=160)
+    daily_report: bool = True
 
 
 async def get_settings() -> dict:
     s = await db.settings.find_one({"key": "main"}, {"_id": 0, "key": 0})
-    return {**DEFAULT_SETTINGS, **(s or {})}
+    out = {**DEFAULT_SETTINGS, **(s or {})}
+    wa = re.sub(r"\D", "", out.get("whatsapp") or "")
+    if wa.startswith("0"):
+        wa = "9" + wa
+    elif len(wa) == 10 and wa.startswith("5"):
+        wa = "90" + wa
+    out["whatsapp"] = wa
+    return out
 
 
 @api.get("/settings")
@@ -200,6 +212,10 @@ async def update_settings(body: SettingsBody, admin=Depends(current_admin)):
     data = body.model_dump()
     data["notification_email"] = data["notification_email"].strip().lower()
     data["whatsapp"] = re.sub(r"\D", "", data["whatsapp"])
+    if data["whatsapp"].startswith("0"):
+        data["whatsapp"] = "9" + data["whatsapp"]  # 05xx -> 905xx (Türkiye)
+    elif len(data["whatsapp"]) == 10 and data["whatsapp"].startswith("5"):
+        data["whatsapp"] = "90" + data["whatsapp"]
     await db.settings.update_one({"key": "main"}, {"$set": data}, upsert=True)
     return await get_settings()
 
@@ -555,9 +571,22 @@ async def create_order(body: OrderIn):
     return {"id": order["id"], "order_no": order["order_no"], "total": order["total"], "status": order["status"]}
 
 
+PUBLIC_ORDER_FIELDS = {"_id": 0, "id": 1, "order_no": 1, "status": 1, "total": 1, "items": 1, "payment_method": 1, "created_at": 1, "updated_at": 1, "delivery_fee": 1}
+
+
+@api.get("/orders/track")
+async def track_order(order_no: int = Query(..., ge=1), phone: str = Query(..., min_length=4, max_length=20)):
+    digits = re.sub(r"\D", "", phone)
+    o = await db.orders.find_one({"order_no": order_no}, {**PUBLIC_ORDER_FIELDS, "phone": 1})
+    if not o or len(digits) < 4 or not re.sub(r"\D", "", o.get("phone", "")).endswith(digits[-4:]):
+        raise HTTPException(404, "Bu numara ve telefonla sipariş bulunamadı")
+    o.pop("phone", None)
+    return o
+
+
 @api.get("/orders/{oid}/status")
 async def public_order_status(oid: str):
-    o = await db.orders.find_one({"id": oid}, {"_id": 0, "order_no": 1, "status": 1, "total": 1})
+    o = await db.orders.find_one({"id": oid}, PUBLIC_ORDER_FIELDS)
     if not o:
         raise HTTPException(404, "Sipariş bulunamadı")
     return o
@@ -575,6 +604,102 @@ async def order_stats(admin=Depends(current_admin)):
     new_count = await db.orders.count_documents({"status": "new"})
     today = await db.orders.find({"created_at": {"$gte": start}, "status": {"$ne": "cancelled"}}, {"_id": 0, "total": 1}).to_list(2000)
     return {"new": new_count, "today_count": len(today), "today_total": round(sum(o["total"] for o in today), 2)}
+
+
+IST = ZoneInfo("Europe/Istanbul")
+
+
+async def build_daily_report(day) -> dict:
+    start = datetime(day.year, day.month, day.day, tzinfo=IST)
+    end = start + timedelta(days=1)
+    orders = await db.orders.find(
+        {"created_at": {"$gte": start.astimezone(timezone.utc).isoformat(), "$lt": end.astimezone(timezone.utc).isoformat()}}, {"_id": 0}
+    ).to_list(5000)
+    valid = [o for o in orders if o["status"] != "cancelled"]
+    top: dict[str, dict] = {}
+    for o in valid:
+        for i in o["items"]:
+            t = top.setdefault(i["name"], {"name": i["name"], "qty": 0, "total": 0.0})
+            t["qty"] += i["qty"]
+            t["total"] += i["line_total"]
+    return {
+        "date": day.isoformat(),
+        "count": len(valid),
+        "cancelled": len(orders) - len(valid),
+        "revenue": round(sum(o["total"] for o in valid), 2),
+        "cash": round(sum(o["total"] for o in valid if o["payment_method"] == "cash"), 2),
+        "card": round(sum(o["total"] for o in valid if o["payment_method"] == "card"), 2),
+        "avg": round(sum(o["total"] for o in valid) / len(valid), 2) if valid else 0,
+        "top": sorted(top.values(), key=lambda x: (-x["qty"], -x["total"]))[:5],
+    }
+
+
+def report_email_html(r: dict) -> str:
+    d = datetime.fromisoformat(r["date"]).strftime("%d.%m.%Y")
+    top_rows = "".join(
+        f'<tr><td style="padding:6px 0;border-bottom:1px solid #eee">{n}. {escape(t["name"])}</td>'
+        f'<td style="padding:6px 0;border-bottom:1px solid #eee;text-align:center">{t["qty"]} adet</td>'
+        f'<td style="padding:6px 0;border-bottom:1px solid #eee;text-align:right">{fmt_tl(t["total"])}</td></tr>'
+        for n, t in enumerate(r["top"], 1)
+    ) or '<tr><td style="padding:6px 0;color:#888">Bugün satış yok</td></tr>'
+    box = 'style="background:#F5F5F4;border-radius:12px;padding:12px 16px;text-align:center"'
+    return (
+        '<table role="presentation" width="100%"><tr><td style="padding:24px;font-family:Arial,sans-serif;color:#1C1917">'
+        f'<h2 style="color:#3F6212;margin:0 0 4px">Günlük Rapor</h2><p style="margin:0 0 16px;color:#78716C">{d}</p>'
+        '<table role="presentation" width="100%" cellspacing="8"><tr>'
+        f'<td {box}><div style="font-size:22px;font-weight:bold;color:#3F6212">{r["count"]}</div><div style="font-size:12px;color:#78716C">Sipariş</div></td>'
+        f'<td {box}><div style="font-size:22px;font-weight:bold;color:#3F6212">{fmt_tl(r["revenue"])}</div><div style="font-size:12px;color:#78716C">Ciro</div></td>'
+        f'<td {box}><div style="font-size:22px;font-weight:bold;color:#3F6212">{fmt_tl(r["avg"])}</div><div style="font-size:12px;color:#78716C">Ort. Sepet</div></td>'
+        '</tr></table>'
+        f'<p style="margin:16px 0 4px">Kapıda Nakit: <strong>{fmt_tl(r["cash"])}</strong> &nbsp;•&nbsp; Kapıda Kart: <strong>{fmt_tl(r["card"])}</strong> &nbsp;•&nbsp; İptal: <strong>{r["cancelled"]}</strong></p>'
+        f'<h3 style="margin:20px 0 8px">En Çok Satanlar</h3><table role="presentation" width="100%" style="border-collapse:collapse">{top_rows}</table>'
+        f'<p style="font-size:12px;color:#888;margin-top:24px">Bu rapor {escape(EMAIL_FROM_NAME)} sipariş sistemi tarafından gönderildi.</p>'
+        "</td></tr></table>"
+    )
+
+
+async def send_daily_report(day) -> dict:
+    r = await build_daily_report(day)
+    settings = await get_settings()
+    d = datetime.fromisoformat(r["date"]).strftime("%d.%m.%Y")
+    email_id = await send_email(to=settings["notification_email"], subject=f"Günlük Rapor {d} - {r['count']} sipariş, {fmt_tl(r['revenue'])}", html=report_email_html(r))
+    return {**r, "sent": bool(email_id), "to": settings["notification_email"]}
+
+
+REPORT_HOUR, REPORT_MINUTE = 23, 45
+
+
+async def daily_report_loop() -> None:
+    while True:
+        try:
+            now = datetime.now(IST)
+            if (now.hour, now.minute) >= (REPORT_HOUR, REPORT_MINUTE):
+                settings = await get_settings()
+                key = now.date().isoformat()
+                if settings.get("daily_report", True):
+                    lock_until = (datetime.now(timezone.utc) + timedelta(minutes=3)).isoformat()
+                    try:
+                        claim = await db.reports.find_one_and_update(
+                            {"date": key, "sent": {"$ne": True}, "$or": [{"locked_until": {"$exists": False}}, {"locked_until": {"$lt": now_iso()}}]},
+                            {"$set": {"locked_until": lock_until}, "$setOnInsert": {"date": key, "created_at": now_iso()}},
+                            upsert=True, return_document=ReturnDocument.AFTER,
+                        )
+                    except DuplicateKeyError:
+                        claim = None  # already sent or another worker holds the lock
+                    if claim:
+                        res = await send_daily_report(now.date())
+                        await db.reports.update_one({"date": key}, {"$set": {"sent": res["sent"], "count": res["count"], "revenue": res["revenue"]}})
+        except Exception as e:
+            logger.warning(f"Daily report loop error: {e}")
+        await asyncio.sleep(60)
+
+
+@api.post("/admin/report/send")
+async def send_report_now(admin=Depends(current_admin)):
+    res = await send_daily_report(datetime.now(IST).date())
+    if not res["sent"]:
+        raise HTTPException(502, "Rapor e-postası gönderilemedi")
+    return res
 
 
 @api.get("/admin/orders/{oid}")
@@ -656,6 +781,7 @@ async def seed() -> None:
 @app.on_event("startup")
 async def startup():
     app.state.index_task = asyncio.create_task(ensure_indexes())
+    app.state.report_task = asyncio.create_task(daily_report_loop())
     try:
         await seed()
     except Exception as e:
@@ -668,6 +794,7 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
+    app.state.report_task.cancel()
     app.state.index_task.cancel()
     with suppress(asyncio.CancelledError):
         await app.state.index_task

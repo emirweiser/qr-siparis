@@ -24,6 +24,20 @@ export default function Settings() {
   const [minOrder, setMinOrder] = useState("");
   const [fee, setFee] = useState("");
   const [saving, setSaving] = useState(false);
+  const [sending, setSending] = useState(false);
+
+  const sendReport = async () => {
+    setSending(true);
+    try {
+      const r = await api<{ count: number; to: string }>("/admin/report/send", { method: "POST" });
+      haptic("success");
+      toast(`Rapor gönderildi (${r.count} sipariş) → ${r.to}`);
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setSending(false);
+    }
+  };
 
   useEffect(() => {
     if (q.data) {
@@ -90,6 +104,20 @@ export default function Settings() {
         <View style={styles.card}>
           <Field label="Sipariş Bildirim E-postası" testID="settings-email-input" value={f.notification_email} onChangeText={(t) => setF({ ...f, notification_email: t })} autoCapitalize="none" keyboardType="email-address" />
           <Text style={styles.hint}>Her yeni siparişte bu adrese e-posta, telefonunuza özel sesli bildirim gelir.</Text>
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.switchTitle}>Günlük Rapor Maili</Text>
+              <Text style={styles.switchSub}>Her gece 23:45&apos;te sipariş sayısı, ciro ve en çok satanlar</Text>
+            </View>
+            <Switch
+              testID="daily-report-switch"
+              value={f.daily_report ?? true}
+              onValueChange={(v) => { setF({ ...f, daily_report: v }); save({ daily_report: v }); }}
+              trackColor={{ true: colors.brandPrimary, false: colors.surfaceTertiary }}
+              thumbColor={colors.surface}
+            />
+          </View>
+          <Button title="Bugünün Raporunu Şimdi Gönder" icon="mail-outline" variant="secondary" onPress={sendReport} loading={sending} testID="send-report-now-button" style={{ marginBottom: 12 }} />
         </View>
 
         <Button title="Kaydet" onPress={() => save()} loading={saving} testID="settings-save-button" style={{ marginTop: 16 }} />
@@ -111,5 +139,8 @@ const useStyles = makeStyles((c) => ({
   section: { fontSize: 13, fontWeight: "700", color: c.muted, marginTop: 24, marginBottom: 8, letterSpacing: 0.5 },
   card: { backgroundColor: c.surface, borderRadius: 12, padding: 16, paddingBottom: 4, borderWidth: 1, borderColor: c.border },
   hint: { fontSize: 12, color: c.muted, marginTop: -8, marginBottom: 12 },
+  switchRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, borderTopWidth: 1, borderTopColor: c.divider, marginBottom: 8 },
+  switchTitle: { fontSize: 15, fontWeight: "700", color: c.onSurface },
+  switchSub: { fontSize: 12, color: c.muted, marginTop: 2 },
   account: { fontSize: 13, color: c.muted, textAlign: "center", marginTop: 32, marginBottom: 8 },
 }));
