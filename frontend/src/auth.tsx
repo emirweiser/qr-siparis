@@ -4,11 +4,11 @@ import { api, loadToken, setToken, setUnauthorizedHandler, TOKEN_KEY } from "@/s
 import { registerForPush } from "@/src/push";
 import { storage } from "@/src/utils/storage";
 
-type Admin = { id: string; email: string };
+type Admin = { id: string; email: string; username?: string };
 type Ctx = {
   admin: Admin | null;
   loading: boolean;
-  signIn: (email: string, password: string) => Promise<void>;
+  signIn: (login: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
 };
 
@@ -43,10 +43,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
   }, [signOut]);
 
-  const signIn = useCallback(async (email: string, password: string) => {
+  const signIn = useCallback(async (login: string, password: string) => {
     const r = await api<{ access_token: string; admin: Admin }>("/auth/login", {
       method: "POST",
-      body: { email, password },
+      body: { login, password },
     });
     setToken(r.access_token);
     await storage.secureSet(TOKEN_KEY, r.access_token);

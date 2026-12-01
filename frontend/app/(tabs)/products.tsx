@@ -89,6 +89,9 @@ export default function Products() {
                 <Text style={styles.name} numberOfLines={1}>{item.name}</Text>
                 <Text style={styles.cat} numberOfLines={1}>{catName(item.category_id)}</Text>
                 <Text style={styles.price}>{tl(item.price)}</Text>
+                {item.stock_qty !== null && item.stock_qty !== undefined && (
+                  <Text style={[styles.stockQty, item.stock_qty <= 5 && { color: colors.error }]} testID={`stock-qty-${item.id}`}>Stok: {item.stock_qty} adet</Text>
+                )}
               </View>
               </Pressable>
               <View style={{ alignItems: "center" }}>
@@ -130,5 +133,6 @@ const useStyles = makeStyles((c) => ({
   cat: { fontSize: 12, color: c.muted, marginTop: 1 },
   price: { fontSize: 15, fontWeight: "800", color: c.brandPrimary, marginTop: 2 },
   stock: { fontSize: 11, color: c.muted, marginTop: 2, fontWeight: "600" },
+  stockQty: { fontSize: 12, color: c.onSurfaceSecondary, marginTop: 2, fontWeight: "600" },
   fab: { position: "absolute", right: 16, width: 60, height: 60, borderRadius: 30, backgroundColor: c.brandPrimary, alignItems: "center", justifyContent: "center", shadowColor: c.surfaceInverse, shadowOpacity: 0.25, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 6 },
 }));

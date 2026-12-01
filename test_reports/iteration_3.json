@@ -1,0 +1,47 @@
+{
+  "summary": "Iteration 3 tested the new features: login with username or email, stock_qty with automatic sold-out and the 'Stok bitti' email, the required terms checkbox, stock restore on cancel, the AI product photo (Gemini nano banana cleaning plus Gemini info), and the banner/hero_title setting. Backend: 15/15 pytest passed (-n 0). Real AI call returned a clean white-background 1024x1024 image and suggestion {name:'Fıçı Bira 50cl', description, category_id: Alkol, price: 75}. Stock emails returned 202 Accepted from the provider. Storefront UI: 'Son 3 adet!' label, '+' capped at stock_qty (disabled at 3), terms box with 18+ legal text, e-terms error shown when submitting unchecked, order #1021 placed after checking the box, stock went from 3 to 2. Admin Expo UI: 'Kullanıcı Adı veya E-posta' label, username and email logins, wrong-login error, 'Stok: N adet' in the product list, stock required in the form ('Stok adedi girin'), and AI gallery flow (ai-processing, then ai-variant-toggle, ai-filled-note and auto-filled name/desc/price; fields editable; product saved with stock 4). Settings MENÜ BANNER card: change-banner-button upload saved, hero title saved, storefront showed the new banner and title, reset-banner-button restored the default. All test data cleaned up and settings restored (banner_path null, hero_title \"Marina'ya özel servis\", min_order 500, fee 100, whatsapp unchanged). No deprecated Expo packages detected.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/admin/orders/{id}", "issue": "Response returns internal fields stock_reserved/stock_restored. PATCH strips stock_reserved but GET does not. Not harmful, but inconsistent."},
+      {"endpoint": "PATCH /api/admin/orders/{id}/status", "issue": "If a cancelled order is moved back to new/preparing, stock is not decremented again, because stock_restored stays true. The stock count drifts upward."},
+      {"endpoint": "restore_stock()", "issue": "When a cancel restores stock, in_stock is set to True even if the admin had manually switched the product off ('Stokta' off). That manual choice is lost."},
+      {"endpoint": "POST /api/admin/ai/product-photo", "issue": "The cleaned image is stored as an uncompressed 1024x1024 JPEG of about 425KB. The original and cleaned images from unsaved/abandoned forms are left behind in storage. Banner uploads go into the 'products' folder."},
+      {"endpoint": "push", "issue": "Pre-existing: 'EMERGENT_PUSH_KEY missing or invalid' warning on every order (non-blocking)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Product form photo preview", "issue": "Right after the AI finished, the 'AI Düzenlenmiş' preview area was blank (light-green box, no image), probably while the ~425KB image was loading. There is no loading placeholder. Also contentFit='cover' on a wide box crops the square 1:1 product photo top and bottom; 'contain' fits catalog shots better. Reference: app/product/[id].tsx:176", "testID": "product-photo", "priority": "LOW"},
+      {"component": "Storefront submit error", "issue": "After an order error, the button text resets to 'Siparişi Tamamla' and loses the '• total' part. Products and stock are not re-fetched after a stock error, so the stale cart stays. Reference: backend/storefront.html:368", "testID": "submit-order-button", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Web session persistence", "issue": "On Expo web, a full page reload sends the admin back to the login screen: the token is not restored on web. Native SecureStore is unaffected.", "affected_testIDs": ["login-submit-button"]}
+    ],
+    "design_issues": [
+      {"screen": "Product form (edit)", "issues": ["Existing seeded products have stock_qty null (unlimited). Editing them now requires a stock number, so 'unlimited' can't be kept. Consider allowing empty = unlimited for existing items, or making this a deliberate choice.", "Stale overwrite: if an order happens while the edit form is open, Save writes the old stock_qty back."]},
+      {"screen": "Settings", "issues": ["pickBanner() immediately saves the whole form, so any other half-edited settings fields are saved too without pressing Kaydet."]}
+    ],
+    "react_native_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_iter3_stock_terms_ai_banner.py", "/app/backend/tests/iter3_ui_helper.py", "/app/test_reports/pytest/iter3.xml"],
+  "action_items": [
+    "(Low) Add a loading placeholder for the product photo preview and consider contentFit='contain' (product/[id].tsx:176)",
+    "(Low) Don't re-enable in_stock on cancel-restore if the admin manually disabled it. Handle un-cancelling an order (re-reserve stock or block the status change).",
+    "(Low) Decide how null (unlimited) stock should work when editing existing seeded products",
+    "(Low) Storefront: keep the total in the submit button text after an error, and refresh products after a stock error",
+    "(Low) Strip stock_reserved/stock_restored from GET /admin/orders/{id}; compress the AI cleaned image"
+  ],
+  "critical_code_review_comments": [
+    "Stock decrement uses an atomic find_one_and_update with $gte guard and rollback on partial failure. Good.",
+    "Cancel restore is made idempotent with an atomic stock_restored claim. Verified: cancelling twice restores only once.",
+    "server.py is 988 lines and should be split into modules (>700 line guideline)."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter3_stock_terms_ai_banner.py (new)", "/app/backend/tests/iter3_ui_helper.py (new)"],
+  "success_rate": {"backend": "100% (15/15)", "frontend": "100% of tested flows (minor UX issues only)"},
+  "seed_data_creation": "No seed data. TEST_ products/orders were created during tests and cleaned up: orders cancelled, products soft-deleted. 2 AI calls used (1 pytest, 1 UI). Banner/hero_title were changed and then restored.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Credentials: username çağandeniz / email cagandenizer88@gmail.com / pw hamdier. min_order is 500, so test orders need a subtotal of at least 500 (iter3 tests use price 600). On web, reloading drops the admin session, so navigate with the tab bar after logging in. Real product photo: /tmp/prod.jpg (beer mug from unsplash). Order 1020 'Hfjdkkd' is the owner's real order; don't touch it.",
+  "rca_of_issue": ""
+}

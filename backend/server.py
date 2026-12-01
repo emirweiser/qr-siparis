@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import io
+import json
 import logging
 import os
 import re
@@ -17,6 +19,8 @@ import jwt
 import qrcode
 import requests
 from dotenv import load_dotenv
+from emergentintegrations.llm.chat import ImageContent, LlmChat, UserMessage
+from PIL import Image, ImageOps
 from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -39,6 +43,7 @@ db = client[os.environ["DB_NAME"]]
 JWT_SECRET = os.environ["JWT_SECRET"]
 ADMIN_EMAIL = os.environ["ADMIN_EMAIL"].strip().lower()
 ADMIN_PASSWORD = os.environ["ADMIN_PASSWORD"]
+ADMIN_USERNAME = os.environ["ADMIN_USERNAME"].strip()
 APP_NAME = os.environ["APP_NAME"]
 
 # Email (Emergent managed)
@@ -59,7 +64,7 @@ EMERGENT_KEY = os.environ["EMERGENT_LLM_KEY"]
 storage_key: Optional[str] = None
 
 INDEXES: dict[str, list[IndexModel]] = {
-    "admins": [IndexModel([("email", ASCENDING)], name="email", unique=True)],
+    "admins": [IndexModel([("email", ASCENDING)], name="email", unique=True), IndexModel([("username_norm", ASCENDING)], name="username_norm")],
     "categories": [IndexModel([("id", ASCENDING)], name="id", unique=True), IndexModel([("sort", ASCENDING)], name="sort")],
     "products": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
@@ -139,17 +144,27 @@ async def current_admin(creds: HTTPAuthorizationCredentials = Depends(bearer)) -
 
 
 class LoginBody(BaseModel):
-    email: str
+    login: Optional[str] = None  # username or email
+    email: Optional[str] = None  # backwards compatible
     password: str
+
+
+def norm_username(v: str) -> str:
+    return v.strip().replace("I", "ı").replace("İ", "i").lower()
 
 
 @api.post("/auth/login")
 async def login(body: LoginBody):
-    email = body.email.strip().lower()
-    admin = await db.admins.find_one({"email": email})
+    ident = (body.login or body.email or "").strip()
+    if not ident or not body.password:
+        raise HTTPException(401, "Kullanıcı adı/e-posta veya şifre hatalı")
+    admin = await db.admins.find_one({"$or": [{"email": ident.lower()}, {"username_norm": norm_username(ident)}]})
     if not admin or not verify_pw(body.password, admin["password_hash"]):
-        raise HTTPException(401, "E-posta veya şifre hatalı")
-    return {"access_token": issue_token(admin["id"], email), "admin": {"id": admin["id"], "email": email}}
+        raise HTTPException(401, "Kullanıcı adı/e-posta veya şifre hatalı")
+    return {
+        "access_token": issue_token(admin["id"], admin["email"]),
+        "admin": {"id": admin["id"], "email": admin["email"], "username": admin.get("username")},
+    }
 
 
 @api.get("/auth/me")
@@ -167,6 +182,8 @@ DEFAULT_SETTINGS = {
     "is_open": True,
     "announcement": "Tuzla Marina içine kapına teslim",
     "daily_report": True,
+    "hero_title": "Marina'ya özel servis",
+    "banner_path": None,
 }
 
 
@@ -179,11 +196,14 @@ class SettingsBody(BaseModel):
     is_open: bool = True
     announcement: str = Field(default="", max_length=160)
     daily_report: bool = True
+    hero_title: str = Field(default="", max_length=60)
+    banner_path: Optional[str] = None
 
 
 async def get_settings() -> dict:
     s = await db.settings.find_one({"key": "main"}, {"_id": 0, "key": 0})
     out = {**DEFAULT_SETTINGS, **(s or {})}
+    out["banner_url"] = f"/api/files/{out['banner_path']}" if out.get("banner_path") else None
     wa = re.sub(r"\D", "", out.get("whatsapp") or "")
     if wa.startswith("0"):
         wa = "9" + wa
@@ -210,6 +230,7 @@ async def update_settings(body: SettingsBody, admin=Depends(current_admin)):
     if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", body.notification_email.strip()):
         raise HTTPException(400, "Geçerli bir e-posta girin")
     data = body.model_dump()
+    data.pop("banner_url", None)
     data["notification_email"] = data["notification_email"].strip().lower()
     data["whatsapp"] = re.sub(r"\D", "", data["whatsapp"])
     if data["whatsapp"].startswith("0"):
@@ -267,10 +288,21 @@ class ProductBody(BaseModel):
     category_id: str
     image_path: Optional[str] = None
     in_stock: bool = True
+    stock_qty: Optional[int] = Field(default=None, ge=0, le=100000)
+
+
+def product_data(body: "ProductBody", partial: bool = False) -> dict:
+    d = body.model_dump(exclude_unset=partial) if partial else body.model_dump()
+    if partial:
+        d = {**body.model_dump(exclude={"stock_qty"}), **({"stock_qty": d["stock_qty"]} if "stock_qty" in d else {})}
+    if d.get("stock_qty") is not None and d["stock_qty"] <= 0:
+        d["in_stock"] = False
+    return d
 
 
 def product_out(p: dict) -> dict:
     p.pop("_id", None)
+    p.setdefault("stock_qty", None)
     p["image_url"] = f"/api/files/{p['image_path']}" if p.get("image_path") else None
     return p
 
@@ -290,7 +322,7 @@ async def admin_products(admin=Depends(current_admin)):
 async def create_product(body: ProductBody, admin=Depends(current_admin)):
     if not await db.categories.find_one({"id": body.category_id}):
         raise HTTPException(400, "Kategori bulunamadı")
-    doc = {**body.model_dump(), "id": str(uuid.uuid4()), "deleted": False, "created_at": now_iso()}
+    doc = {**product_data(body), "id": str(uuid.uuid4()), "deleted": False, "created_at": now_iso()}
     await db.products.insert_one(doc)
     return product_out(doc)
 
@@ -298,7 +330,7 @@ async def create_product(body: ProductBody, admin=Depends(current_admin)):
 @api.put("/admin/products/{pid}")
 async def update_product(pid: str, body: ProductBody, admin=Depends(current_admin)):
     r = await db.products.find_one_and_update(
-        {"id": pid, "deleted": {"$ne": True}}, {"$set": body.model_dump()},
+        {"id": pid, "deleted": {"$ne": True}}, {"$set": product_data(body, partial=True)},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER,
     )
     if not r:
@@ -312,6 +344,11 @@ class StockBody(BaseModel):
 
 @api.patch("/admin/products/{pid}/stock")
 async def set_stock(pid: str, body: StockBody, admin=Depends(current_admin)):
+    p = await db.products.find_one({"id": pid, "deleted": {"$ne": True}}, {"_id": 0, "stock_qty": 1})
+    if not p:
+        raise HTTPException(404, "Ürün bulunamadı")
+    if body.in_stock and p.get("stock_qty") is not None and p["stock_qty"] <= 0:
+        raise HTTPException(400, "Stok adedi 0. Önce ürünü düzenleyip stok girin")
     r = await db.products.find_one_and_update(
         {"id": pid}, {"$set": {"in_stock": body.in_stock}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER,
     )
@@ -356,6 +393,18 @@ def get_object(path: str) -> tuple[bytes, str]:
     return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
 
 
+async def store_image(data: bytes, ctype: str, ext: str, folder: str = "products") -> dict:
+    path = f"{APP_NAME}/{folder}/{uuid.uuid4()}.{ext}"
+    try:
+        result = await run_in_threadpool(put_object, path, data, ctype)
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 402:
+            raise HTTPException(402, "Depolama kredisi yetersiz")
+        raise HTTPException(502, "Görsel yüklenemedi")
+    await db.files.insert_one({"id": str(uuid.uuid4()), "storage_path": result["path"], "content_type": ctype, "created_at": now_iso()})
+    return {"path": result["path"], "url": f"/api/files/{result['path']}"}
+
+
 @api.post("/admin/upload")
 async def upload(file: UploadFile = File(...), admin=Depends(current_admin)):
     ctype = file.content_type or "image/jpeg"
@@ -367,15 +416,92 @@ async def upload(file: UploadFile = File(...), admin=Depends(current_admin)):
     ext = (file.filename or "img.jpg").rsplit(".", 1)[-1].lower()
     if ext not in ("jpg", "jpeg", "png", "webp", "heic"):
         ext = "jpg"
-    path = f"{APP_NAME}/products/{uuid.uuid4()}.{ext}"
+    return await store_image(data, ctype, ext)
+
+
+# ---------------- AI product photo ----------------
+AI_IMAGE_PROMPT = (
+    "This is a product photo for an online shop (tobacco, alcohol, snacks, drinks). "
+    "Remove the background completely and place the product on a clean pure white background. "
+    "Center the product, straighten it, fix lighting, white balance and sharpness, add a soft natural shadow. "
+    "Keep the product, its label, brand, text and colors exactly as they are. Do not add or invent anything. "
+    "Square 1:1 e-commerce catalog style."
+)
+
+
+def prepare_image(data: bytes) -> bytes:
+    img = Image.open(io.BytesIO(data))
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    img.thumbnail((1280, 1280))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=88)
+    return buf.getvalue()
+
+
+async def ai_clean_image(b64: str) -> Optional[tuple[bytes, str]]:
+    chat = LlmChat(api_key=EMERGENT_KEY, session_id=f"img-{uuid.uuid4()}", system_message="You are a professional product photo retoucher.")
+    chat.with_model("gemini", "gemini-3.1-flash-image-preview").with_params(modalities=["image", "text"])
+    _, images = await chat.send_message_multimodal_response(UserMessage(text=AI_IMAGE_PROMPT, file_contents=[ImageContent(b64)]))
+    if not images:
+        return None
+    return base64.b64decode(images[0]["data"]), images[0].get("mime_type") or "image/png"
+
+
+async def ai_product_info(b64: str, categories: list[dict]) -> dict:
+    names = ", ".join(c["name"] for c in categories)
+    prompt = (
+        "Bu ürün fotoğrafını incele (Türkiye'de bir tekel/tobacco shop). Sadece JSON döndür, başka metin yazma:\n"
+        '{"name": "marka + ürün + hacim/gramaj, örn: Efes Pilsen 50cl", "description": "en fazla 8 kelime kısa Türkçe açıklama", '
+        f'"category": "şu listeden biri: {names}", "price": tahmini Türkiye perakende fiyatı TL sayı olarak}}'
+    )
+    chat = LlmChat(api_key=EMERGENT_KEY, session_id=f"info-{uuid.uuid4()}", system_message="Sen bir e-ticaret ürün kataloglama asistanısın. Yalnızca geçerli JSON üretirsin.")
+    chat.with_model("gemini", "gemini-3-flash-preview")
+    text = await chat.send_message(UserMessage(text=prompt, file_contents=[ImageContent(b64)]))
+    m = re.search(r"\{.*\}", str(text), re.S)
+    data = json.loads(m.group(0)) if m else {}
+    cat_name = str(data.get("category") or "").strip().lower()
+    cat = next((c for c in categories if c["name"].lower() == cat_name), None) or next(
+        (c for c in categories if cat_name and (cat_name in c["name"].lower() or c["name"].lower() in cat_name)), None
+    )
     try:
-        result = await run_in_threadpool(put_object, path, data, ctype)
-    except requests.HTTPError as e:
-        if e.response is not None and e.response.status_code == 402:
-            raise HTTPException(402, "Depolama kredisi yetersiz")
-        raise HTTPException(502, "Görsel yüklenemedi")
-    await db.files.insert_one({"id": str(uuid.uuid4()), "storage_path": result["path"], "content_type": ctype, "created_at": now_iso()})
-    return {"path": result["path"], "url": f"/api/files/{result['path']}"}
+        price = round(float(data.get("price")), 2) if data.get("price") is not None else None
+    except (TypeError, ValueError):
+        price = None
+    return {
+        "name": str(data.get("name") or "")[:100],
+        "description": str(data.get("description") or "")[:300],
+        "category_id": cat["id"] if cat else None,
+        "price": price if price and price > 0 else None,
+    }
+
+
+@api.post("/admin/ai/product-photo")
+async def ai_product_photo(file: UploadFile = File(...), admin=Depends(current_admin)):
+    raw = await file.read()
+    if len(raw) > 12 * 1024 * 1024:
+        raise HTTPException(400, "Görsel 12MB'dan büyük olamaz")
+    try:
+        jpeg = await run_in_threadpool(prepare_image, raw)
+    except Exception:
+        raise HTTPException(400, "Görsel okunamadı")
+    b64 = base64.b64encode(jpeg).decode()
+    categories = await db.categories.find({}, {"_id": 0}).sort("sort", 1).to_list(200)
+    original_task = store_image(jpeg, "image/jpeg", "jpg")
+    clean_res, info_res, original = await asyncio.gather(
+        ai_clean_image(b64), ai_product_info(b64, categories), original_task, return_exceptions=True
+    )
+    if isinstance(original, Exception):
+        raise original
+    cleaned = None
+    if isinstance(clean_res, tuple):
+        data, mime = clean_res
+        cleaned = await store_image(data, mime, "png" if "png" in mime else "jpg")
+    else:
+        logger.warning(f"AI clean failed: {clean_res}")
+    if isinstance(info_res, Exception):
+        logger.warning(f"AI info failed: {info_res}")
+        info_res = None
+    return {"original": original, "cleaned": cleaned, "suggestion": info_res}
 
 
 @api.get("/files/{path:path}")
@@ -520,6 +646,7 @@ class OrderIn(BaseModel):
     address: str = Field(min_length=5, max_length=400)
     note: str = Field(default="", max_length=400)
     payment_method: Literal["cash", "card"]
+    terms_accepted: bool = False
 
 
 ORDER_STATUSES = ["new", "preparing", "on_the_way", "delivered", "cancelled"]
@@ -530,24 +657,72 @@ async def next_order_no() -> int:
     return 1000 + r["value"]
 
 
+async def notify_out_of_stock(p: dict) -> None:
+    settings = await get_settings()
+    html = (
+        '<table role="presentation" width="100%"><tr><td style="padding:24px;font-family:Arial,sans-serif;color:#1C1917">'
+        f'<h2 style="color:#DC2626;margin:0 0 12px">Stok Bitti</h2>'
+        f'<p><strong>{escape(p["name"])}</strong> ürününün stoğu tükendi ve menüde satışa kapatıldı.</p>'
+        '<p>Yeniden satışa açmak için admin uygulamasında ürünü düzenleyip yeni stok adedini girin.</p>'
+        f'<p style="font-size:12px;color:#888;margin-top:24px">Bu bildirim {escape(EMAIL_FROM_NAME)} sipariş sistemi tarafından gönderildi.</p>'
+        "</td></tr></table>"
+    )
+    try:
+        await send_email(to=settings["notification_email"], subject=f"Stok bitti: {p['name']}", html=html)
+    except Exception as e:
+        logger.warning(f"Stock email failed: {e}")
+
+
+async def restore_stock(reserved: list[dict]) -> None:
+    for r in reserved:
+        p = await db.products.find_one_and_update(
+            {"id": r["product_id"], "stock_qty": {"$ne": None}}, {"$inc": {"stock_qty": r["qty"]}}, return_document=ReturnDocument.AFTER
+        )
+        if p and p.get("stock_qty", 0) > 0 and p["stock_qty"] - r["qty"] <= 0 and not p.get("in_stock") and not p.get("deleted"):
+            # only re-enable products that were auto-disabled because stock hit 0
+            await db.products.update_one({"id": p["id"]}, {"$set": {"in_stock": True}})
+
+
 @api.post("/orders")
 async def create_order(body: OrderIn):
     settings = await get_settings()
     if not settings["is_open"]:
         raise HTTPException(400, "Dükkan şu an sipariş almıyor")
-    ids = list({i.product_id for i in body.items})
+    if not body.terms_accepted:
+        raise HTTPException(400, "Sipariş koşullarını onaylamanız gerekiyor")
+    merged: dict[str, int] = {}
+    for i in body.items:
+        merged[i.product_id] = merged.get(i.product_id, 0) + i.qty
+    ids = list(merged)
     prods = {p["id"]: p for p in await db.products.find({"id": {"$in": ids}, "deleted": {"$ne": True}}, {"_id": 0}).to_list(100)}
     items = []
-    for i in body.items:
-        p = prods.get(i.product_id)
+    for pid, qty in merged.items():
+        p = prods.get(pid)
         if not p:
             raise HTTPException(400, "Sepetteki bir ürün artık mevcut değil")
         if not p.get("in_stock", True):
             raise HTTPException(400, f"{p['name']} şu an stokta yok")
-        items.append({"product_id": p["id"], "name": p["name"], "price": p["price"], "qty": i.qty, "line_total": round(p["price"] * i.qty, 2)})
+        if p.get("stock_qty") is not None and qty > p["stock_qty"]:
+            raise HTTPException(400, f"{p['name']} için stokta sadece {p['stock_qty']} adet var")
+        items.append({"product_id": p["id"], "name": p["name"], "price": p["price"], "qty": qty, "line_total": round(p["price"] * qty, 2)})
     subtotal = round(sum(i["line_total"] for i in items), 2)
     if subtotal < settings["min_order"]:
         raise HTTPException(400, f"Minimum sipariş tutarı {fmt_tl(settings['min_order'])}")
+    reserved, sold_out = [], []
+    for it in items:
+        if prods[it["product_id"]].get("stock_qty") is None:
+            continue
+        r = await db.products.find_one_and_update(
+            {"id": it["product_id"], "stock_qty": {"$gte": it["qty"]}}, {"$inc": {"stock_qty": -it["qty"]}},
+            projection={"_id": 0}, return_document=ReturnDocument.AFTER,
+        )
+        if not r:
+            await restore_stock(reserved)
+            raise HTTPException(400, f"{it['name']} için yeterli stok kalmadı")
+        reserved.append({"product_id": it["product_id"], "qty": it["qty"]})
+        if r["stock_qty"] <= 0:
+            await db.products.update_one({"id": r["id"]}, {"$set": {"in_stock": False}})
+            sold_out.append(r)
     fee = float(settings["delivery_fee"])
     order = {
         "id": str(uuid.uuid4()),
@@ -563,11 +738,15 @@ async def create_order(body: OrderIn):
         "payment_method": body.payment_method,
         "status": "new",
         "seen": False,
+        "terms_accepted_at": now_iso(),
+        "stock_reserved": reserved,
         "created_at": now_iso(),
     }
     await db.orders.insert_one(order)
     order.pop("_id", None)
     asyncio.create_task(notify_new_order(dict(order)))
+    for p in sold_out:
+        asyncio.create_task(notify_out_of_stock(p))
     return {"id": order["id"], "order_no": order["order_no"], "total": order["total"], "status": order["status"]}
 
 
@@ -721,6 +900,13 @@ async def update_order_status(oid: str, body: StatusBody, admin=Depends(current_
     )
     if not o:
         raise HTTPException(404, "Sipariş bulunamadı")
+    if body.status == "cancelled" and o.get("stock_reserved"):
+        # atomically claim the restore so stock is returned only once
+        claimed = await db.orders.find_one_and_update({"id": oid, "stock_restored": {"$ne": True}}, {"$set": {"stock_restored": True}})
+        if claimed:
+            await restore_stock(o["stock_reserved"])
+            o["stock_restored"] = True
+    o.pop("stock_reserved", None)
     return o
 
 
@@ -751,10 +937,14 @@ DEFAULT_CATEGORIES = ["Alkol", "Sigara", "Puro & Tütün", "Cips", "Kuruyemiş",
 
 async def seed() -> None:
     admin = await db.admins.find_one({"email": ADMIN_EMAIL})
+    ident = {"username": ADMIN_USERNAME, "username_norm": norm_username(ADMIN_USERNAME)}
     if not admin:
-        await db.admins.insert_one({"id": str(uuid.uuid4()), "email": ADMIN_EMAIL, "password_hash": hash_pw(ADMIN_PASSWORD), "role": "admin", "created_at": now_iso()})
-    elif not verify_pw(ADMIN_PASSWORD, admin["password_hash"]):
-        await db.admins.update_one({"email": ADMIN_EMAIL}, {"$set": {"password_hash": hash_pw(ADMIN_PASSWORD)}})
+        await db.admins.insert_one({"id": str(uuid.uuid4()), "email": ADMIN_EMAIL, **ident, "password_hash": hash_pw(ADMIN_PASSWORD), "role": "admin", "created_at": now_iso()})
+    else:
+        upd = dict(ident)
+        if not verify_pw(ADMIN_PASSWORD, admin["password_hash"]):
+            upd["password_hash"] = hash_pw(ADMIN_PASSWORD)
+        await db.admins.update_one({"email": ADMIN_EMAIL}, {"$set": upd})
     if await db.categories.count_documents({}) == 0:
         cats = [{"id": str(uuid.uuid4()), "name": n, "sort": i, "created_at": now_iso()} for i, n in enumerate(DEFAULT_CATEGORIES)]
         await db.categories.insert_many(cats)

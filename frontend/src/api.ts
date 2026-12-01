@@ -63,6 +63,7 @@ export type Product = {
   image_path: string | null;
   image_url: string | null;
   in_stock: boolean;
+  stock_qty: number | null;
 };
 export type OrderStatus = "new" | "preparing" | "on_the_way" | "delivered" | "cancelled";
 export type Order = {
@@ -90,7 +91,26 @@ export type Settings = {
   is_open: boolean;
   announcement: string;
   daily_report: boolean;
+  hero_title: string;
+  banner_path: string | null;
+  banner_url?: string | null;
 };
+
+export type AiPhotoResult = {
+  original: { path: string; url: string };
+  cleaned: { path: string; url: string } | null;
+  suggestion: { name: string; description: string; category_id: string | null; price: number | null } | null;
+};
+
+export async function aiProductPhoto(asset: { uri: string; fileName?: string | null; mimeType?: string | null }) {
+  const res = await uploadForm(`${API}/admin/ai/product-photo`, {
+    headers: memToken ? { Authorization: `Bearer ${memToken}` } : undefined,
+    files: { file: { uri: asset.uri, name: asset.fileName ?? "urun.jpg", mimeType: asset.mimeType ?? "image/jpeg" } },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Yapay zeka işlemi başarısız");
+  return data as AiPhotoResult;
+}
 
 export const STATUS_LABELS: Record<OrderStatus, string> = {
   new: "Yeni",

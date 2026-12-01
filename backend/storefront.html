@@ -125,6 +125,13 @@
   .step:not(.done) .lbl { color:var(--muted); }
   .cancel-box { background:#FEE2E2; color:var(--error); border-radius:var(--r-md); padding:12px; font-weight:700; margin-top:12px; }
   @keyframes pulse { 50% { box-shadow:0 0 0 9px rgba(63,98,18,.05); } }
+  .terms { margin-top:16px; border:1px solid var(--border-strong); border-radius:var(--r-md); overflow:hidden; }
+  .terms-text { max-height:150px; overflow-y:auto; padding:12px; font-size:12px; color:var(--on-surface-2); background:var(--surface-2); line-height:1.5; }
+  .terms-text ul { margin:6px 0 0; padding-left:18px; }
+  .terms-text li { margin-bottom:6px; }
+  .terms-check { display:flex !important; align-items:center; gap:10px; margin:0 !important; padding:12px; font-size:14px !important; color:var(--on-surface) !important; cursor:pointer; min-height:48px; }
+  .terms-check input { width:22px; height:22px; accent-color:var(--brand); flex-shrink:0; }
+  .terms .err-text { padding:0 12px 10px; margin:0; }
   @keyframes fadeUp { from { opacity:0; transform:translateY(8px);} to { opacity:1; transform:none; } }
   @keyframes fadeDown { from { opacity:0; transform:translate(-50%,-8px);} to { opacity:1; transform:translate(-50%,0);} }
   @keyframes slideUp { from { transform:translateY(100%);} to { transform:none; } }
@@ -156,7 +163,7 @@
 </header>
 
 <main class="wrap">
-  <div class="hero" style="background-image:url('https://images.pexels.com/photos/18529603/pexels-photo-18529603.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940')">
+  <div class="hero" id="hero" data-testid="hero-banner" style="background-image:url('https://images.pexels.com/photos/18529603/pexels-photo-18529603.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940')">
     <div class="hero-text"><h1 id="heroTitle">Marina'ya özel servis</h1><p id="announcement" data-testid="announcement">Tuzla Marina içine kapına teslim</p></div>
   </div>
   <div class="min-info" id="minInfo"></div>
@@ -214,6 +221,8 @@ async function load() {
 function renderHeader() {
   $('shopName').textContent = settings.shop_name; document.title = settings.shop_name;
   $('announcement').textContent = settings.announcement || 'Tuzla Marina içine kapına teslim';
+  $('heroTitle').textContent = settings.hero_title || "Marina'ya özel servis";
+  if (settings.banner_url) $('hero').style.backgroundImage = `url('${settings.banner_url}')`;
   const pill = $('statusPill');
   pill.textContent = settings.is_open ? 'Açık' : 'Kapalı'; pill.classList.toggle('closed', !settings.is_open);
   const info = [];
@@ -233,10 +242,11 @@ function renderChips() {
   $('chips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { activeCat = b.dataset.id; renderChips(); renderGrid(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
 }
 
+function maxQty(p) { return p.stock_qty === null || p.stock_qty === undefined ? 99 : Math.min(99, p.stock_qty); }
 function stepperOrAdd(p) {
   const q = cart[p.id] || 0;
-  if (!p.in_stock || !settings.is_open) return `<button class="add" disabled data-testid="add-${p.id}">+</button>`;
-  if (q > 0) return `<div class="stepper"><button data-act="dec" data-id="${p.id}" data-testid="dec-${p.id}">−</button><span data-testid="qty-${p.id}">${q}</span><button data-act="inc" data-id="${p.id}" data-testid="inc-${p.id}">+</button></div>`;
+  if (!p.in_stock || !settings.is_open || maxQty(p) <= 0) return `<button class="add" disabled data-testid="add-${p.id}">+</button>`;
+  if (q > 0) return `<div class="stepper"><button data-act="dec" data-id="${p.id}" data-testid="dec-${p.id}">−</button><span data-testid="qty-${p.id}">${q}</span><button data-act="inc" data-id="${p.id}" data-testid="inc-${p.id}" ${q >= maxQty(p) ? 'disabled style="opacity:.4"' : ''}>+</button></div>`;
   return `<button class="add" data-act="inc" data-id="${p.id}" data-testid="add-${p.id}">+</button>`;
 }
 
@@ -252,7 +262,7 @@ function renderGrid() {
         ${p.in_stock ? '' : '<div class="soldout">Tükendi</div>'}</div>
       <div class="card-body">
         <div class="card-name">${esc(p.name)}</div>
-        <div class="card-desc">${esc(p.description || '')}</div>
+        <div class="card-desc">${p.in_stock && p.stock_qty != null && p.stock_qty > 0 && p.stock_qty <= 5 ? `<b style="color:var(--error)" data-testid="low-stock-${p.id}">Son ${p.stock_qty} adet!</b>` : esc(p.description || '')}</div>
         <div class="card-foot"><div class="price">${tl(p.price)}</div><div id="ctl-${p.id}">${stepperOrAdd(p)}</div></div>
       </div>
     </div>`).join('');
@@ -261,7 +271,7 @@ function renderGrid() {
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const id = b.dataset.id; const p = products.find((x) => x.id === id); if (!p) return;
-  if (b.dataset.act === 'inc') { cart[id] = Math.min(99, (cart[id] || 0) + 1); vibrate(15); if (cart[id] === 1) toast(isTrigger(p) && !cartHasSnack() ? 'Sepete eklendi • Yanına cips & kuruyemiş? 🥜' : p.name + ' sepete eklendi'); }
+  if (b.dataset.act === 'inc') { if ((cart[id] || 0) >= maxQty(p)) { toast('Stokta sadece ' + maxQty(p) + ' adet var'); return; } cart[id] = (cart[id] || 0) + 1; vibrate(15); if (cart[id] === 1) toast(isTrigger(p) && !cartHasSnack() ? 'Sepete eklendi • Yanına cips & kuruyemiş? 🥜' : p.name + ' sepete eklendi'); }
   if (b.dataset.act === 'dec') { cart[id] = (cart[id] || 0) - 1; if (cart[id] <= 0) delete cart[id]; vibrate(8); }
   saveCart();
   const ctl = $('ctl-' + id); if (ctl) ctl.innerHTML = stepperOrAdd(p);
@@ -309,7 +319,21 @@ function renderCartSheet() {
       <button class="${pay === 'card' ? 'active' : ''}" data-pay="card" data-testid="payment-card-button">💳 Kapıda Kart</button>
     </div>
     <div class="summary" data-testid="order-summary"><div><span>Ara Toplam</span><span>${tl(sub)}</span></div><div><span>Teslimat</span><span>${fee > 0 ? tl(fee) : 'Ücretsiz'}</span></div><div class="tot"><span>Toplam</span><span data-testid="order-total">${tl(sub + fee)}</span></div></div>
+    <div class="terms" data-testid="terms-box">
+      <div class="terms-text">
+        <b>Satış ve Teslimat Koşulları</b>
+        <ul>
+          <li>4250 ve 4207 sayılı Kanunlar gereği <b>alkollü içki ve tütün ürünleri 18 yaşından küçüklere satılamaz ve teslim edilemez.</b> Teslimatta kimlik kontrolü yapılır; 18 yaşını doldurmadığı anlaşılan veya kimlik göstermeyen kişilere bu ürünler teslim edilmez ve sipariş iptal edilir.</li>
+          <li>Yasal düzenlemeler gereği <b>22:00 – 06:00</b> saatleri arasında perakende alkollü içki satışı yapılamaz; bu saatlerdeki alkol içeren siparişler iptal edilebilir.</li>
+          <li>Stokta bulunmayan veya <b>tedarik edilemeyen ürünler</b> nedeniyle siparişiniz kısmen ya da tamamen iptal edilebilir; bu durumda sizinle telefonla iletişime geçilir.</li>
+          <li>Ödeme teslimatta nakit veya kart ile alınır. Ürün fiyatları teslimat anındaki fiyatlardır.</li>
+        </ul>
+      </div>
+      <label class="terms-check"><input type="checkbox" id="f-terms" data-testid="terms-checkbox" ${form.terms ? 'checked' : ''}> <span>Okudum, onaylıyorum. 18 yaşından büyüğüm.</span></label>
+      <div class="err-text" id="e-terms">Sipariş vermek için koşulları onaylamalısınız</div>
+    </div>
     <div class="warn" id="warn" data-testid="checkout-warning"></div>`;
+  $('f-terms').addEventListener('change', (e) => { form.terms = e.target.checked; $('e-terms').style.display = 'none'; });
   ['name', 'phone', 'address', 'note'].forEach((k) => $('f-' + k).addEventListener('input', (e) => { form[k] = e.target.value; localStorage.setItem('tm_form', JSON.stringify(form)); $('e-' + k) && ($('e-' + k).style.display = 'none'); }));
   $('sheetBody').querySelectorAll('[data-pay]').forEach((b) => b.onclick = () => { form.payment = b.dataset.pay; localStorage.setItem('tm_form', JSON.stringify(form)); $('sheetBody').querySelectorAll('[data-pay]').forEach((x) => x.classList.toggle('active', x === b)); });
   const blocked = !settings.is_open ? 'Dükkan şu an kapalı, sipariş alınamıyor.' : (sub < min ? 'Minimum sipariş tutarı ' + tl(min) + '. ' + tl(min - sub) + ' daha ekleyin.' : '');
@@ -324,11 +348,12 @@ async function submitOrder() {
   if (name.length < 2) { $('e-name').style.display = 'block'; bad = true; }
   if (!/^\+?\d{10,13}$/.test(phone)) { $('e-phone').style.display = 'block'; bad = true; }
   if (address.length < 5) { $('e-address').style.display = 'block'; bad = true; }
+  if (!form.terms) { $('e-terms').style.display = 'block'; bad = true; }
   if (bad) { toast('Lütfen eksik alanları doldurun'); return; }
   const btn = $('submitBtn'); btn.disabled = true; btn.textContent = 'Gönderiliyor...';
   try {
     const r = await fetch(API + '/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-      items: cartLines().map((l) => ({ product_id: l.p.id, qty: l.qty })), customer_name: name, phone, address, note: (form.note || '').trim(), payment_method: form.payment || 'cash' }) });
+      items: cartLines().map((l) => ({ product_id: l.p.id, qty: l.qty })), customer_name: name, phone, address, note: (form.note || '').trim(), payment_method: form.payment || 'cash', terms_accepted: !!form.terms }) });
     const data = await r.json();
     if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Sipariş gönderilemedi');
     cart = {}; saveCart(); form.note = ''; localStorage.setItem('tm_form', JSON.stringify(form));

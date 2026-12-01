@@ -1,10 +1,12 @@
+import { Image } from "expo-image";
+import * as ImagePicker from "expo-image-picker";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Switch, Text, View } from "react-native";
+import { ActivityIndicator, Linking, Switch, Text, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, Settings as S } from "@/src/api";
+import { api, fileUrl, Settings as S, uploadImage } from "@/src/api";
 import { useAuth } from "@/src/auth";
 import { useToast } from "@/src/components/toast";
 import { Button, Field, haptic } from "@/src/components/ui";
@@ -25,6 +27,32 @@ export default function Settings() {
   const [fee, setFee] = useState("");
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
+  const [bannerBusy, setBannerBusy] = useState(false);
+  const [bannerBlocked, setBannerBlocked] = useState(false);
+
+  const pickBanner = async () => {
+    setBannerBlocked(false);
+    let perm = await ImagePicker.getMediaLibraryPermissionsAsync();
+    if (!perm.granted && perm.canAskAgain) perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      if (!perm.canAskAgain) setBannerBlocked(true);
+      else toast("Banner seçmek için galeri izni gerekli", "error");
+      return;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.7, allowsEditing: true, aspect: [16, 7] });
+    if (res.canceled || !res.assets?.[0] || !f) return;
+    setBannerBusy(true);
+    try {
+      const up = await uploadImage(res.assets[0]);
+      const next = { ...f, banner_path: up.path, banner_url: up.url };
+      setF(next);
+      await save({ banner_path: up.path });
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setBannerBusy(false);
+    }
+  };
 
   const sendReport = async () => {
     setSending(true);
@@ -52,6 +80,7 @@ export default function Settings() {
     setSaving(true);
     try {
       const body = { ...f, ...override, min_order: parseFloat(minOrder.replace(",", ".")) || 0, delivery_fee: parseFloat(fee.replace(",", ".")) || 0 };
+      delete (body as any).banner_url;
       const r = await api<S>("/admin/settings", { method: "PUT", body });
       qc.setQueryData(["settings"], r);
       haptic("success");
@@ -84,6 +113,38 @@ export default function Settings() {
             trackColor={{ true: colors.brandPrimary, false: colors.surfaceTertiary }}
             thumbColor={colors.surface}
           />
+        </View>
+
+        <Text style={styles.section}>MENÜ BANNER</Text>
+        <View style={styles.card}>
+          <View style={styles.banner} testID="banner-preview">
+            {bannerBusy ? (
+              <ActivityIndicator color={colors.onSurfaceInverse} />
+            ) : (
+              <Image
+                source={{ uri: f.banner_url ? fileUrl(f.banner_url)! : "https://images.pexels.com/photos/18529603/pexels-photo-18529603.jpeg?auto=compress&cs=tinysrgb&w=940" }}
+                style={{ width: "100%", height: "100%" }}
+                contentFit="cover"
+              />
+            )}
+            <View style={styles.bannerOverlay}>
+              <Text style={styles.bannerTitle} numberOfLines={1}>{f.hero_title || "Marina'ya özel servis"}</Text>
+              <Text style={styles.bannerSub} numberOfLines={1}>{f.announcement}</Text>
+            </View>
+          </View>
+          <View style={{ flexDirection: "row", gap: 8, marginVertical: 12 }}>
+            <Button title="Fotoğrafı Değiştir" icon="image-outline" variant="secondary" style={{ flex: 1 }} onPress={pickBanner} loading={bannerBusy} testID="change-banner-button" />
+            {!!f.banner_path && (
+              <Button title="Varsayılan" variant="ghost" onPress={() => { setF({ ...f, banner_path: null, banner_url: null }); save({ banner_path: null }); }} testID="reset-banner-button" />
+            )}
+          </View>
+          {bannerBlocked && (
+            <View style={{ marginBottom: 12 }} testID="banner-permission-blocked">
+              <Text style={styles.hint}>Galeri izni kapalı. Ayarlardan izin verin.</Text>
+              <Button title="Ayarları Aç" variant="ghost" onPress={() => Linking.openSettings()} testID="banner-open-settings" />
+            </View>
+          )}
+          <Field label="Banner Başlığı" testID="settings-hero-title-input" value={f.hero_title} onChangeText={(t) => setF({ ...f, hero_title: t })} placeholder="Marina'ya özel servis" />
         </View>
 
         <Text style={styles.section}>DÜKKAN</Text>
@@ -122,7 +183,7 @@ export default function Settings() {
 
         <Button title="Kaydet" onPress={() => save()} loading={saving} testID="settings-save-button" style={{ marginTop: 16 }} />
 
-        <Text style={styles.account} testID="settings-admin-email">Giriş: {admin?.email}</Text>
+        <Text style={styles.account} testID="settings-admin-email">Giriş: {admin?.username ? `${admin.username} • ` : ""}{admin?.email}</Text>
         <Button title="Çıkış Yap" variant="danger" icon="log-out-outline" onPress={signOut} testID="logout-button" />
       </KeyboardAwareScrollView>
     </View>
@@ -143,4 +204,8 @@ const useStyles = makeStyles((c) => ({
   switchTitle: { fontSize: 15, fontWeight: "700", color: c.onSurface },
   switchSub: { fontSize: 12, color: c.muted, marginTop: 2 },
   account: { fontSize: 13, color: c.muted, textAlign: "center", marginTop: 32, marginBottom: 8 },
+  banner: { height: 150, borderRadius: 12, overflow: "hidden", backgroundColor: c.surfaceInverse, alignItems: "center", justifyContent: "center" },
+  bannerOverlay: { position: "absolute", left: 0, right: 0, bottom: 0, padding: 12, backgroundColor: c.overlay },
+  bannerTitle: { color: c.onSurfaceInverse, fontSize: 18, fontWeight: "800" },
+  bannerSub: { color: c.onSurfaceInverse, fontSize: 12, marginTop: 2 },
 }));
